@@ -77,6 +77,9 @@ export default function AISettings({ notify }) {
               Modèle {info.model} · exécution sur {info.device === 'cpu' ? 'processeur (CPU)' : `GPU (${info.device})`} ·
               {' '}{info.analysis_fps} images analysées par seconde et par caméra.
             </Typography>
+            <Typography variant="body2" color="text.secondary" mt={1}>
+              Version de l'application : {info.version || '1'}
+            </Typography>
           </CardContent>
         </Card>
       )}

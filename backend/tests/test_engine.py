@@ -88,7 +88,7 @@ def test_vol01_negative_ai_answer_is_rechecked_then_positive_fires_once():
     assert len(cands) == 1 and cands[0].t == 4 and cands[0].needs_vlm
     assert eng.evaluate(obs(5)) == []                  # analysis still running
     eng.vlm_result(1, False, 4)
-    assert eng.evaluate(obs(6)) == []                  # recheck_s = 6 not elapsed
+    assert eng.evaluate(obs(6)) == []                  # recheck_s = 3 not elapsed
     again = eng.evaluate(obs(10))
     assert len(again) == 1
     eng.vlm_result(1, True, 10)
@@ -151,4 +151,44 @@ def test_ai_requests_are_spaced_even_when_people_keep_changing():
             asked.append(t)
             eng.vlm_result(1, False, t)
     gaps = [b - a for a, b in zip(asked, asked[1:])]
-    assert asked and min(gaps) >= 3.0
+    assert asked and min(gaps) >= 1.5
+
+
+def test_vol01_v2_examines_each_person_every_three_seconds():
+    eng = engine_for("VOL-01", min_presence_s=1)
+    asked = {7: [], 8: []}
+    for i in range(0, 61):                       # two people stay 30 s in the aisle
+        t = i * 0.5
+        for c in eng.evaluate(Observation(t, [PersonObs(7, {"rayon"}), PersonObs(8, {"rayon"})])):
+            asked[c.subject].append(t)
+            eng.vlm_result(1, False, t)
+    for times in asked.values():
+        gaps = [b - a for a, b in zip(times, times[1:])]
+        assert len(times) >= 9 and max(gaps) <= 3.5     # windows of 4 s overlap: no moment is skipped
+
+
+def test_two_ai_requests_may_run_at_once_but_not_three():
+    eng = engine_for("VOL-01", min_presence_s=1)
+    people_in_aisle = [PersonObs(i, {"rayon"}) for i in (1, 2, 3)]
+    started = []
+    for i in range(0, 20):                       # the model never answers during these 10 s
+        started += eng.evaluate(Observation(i * 0.5, people_in_aisle))
+    assert len(started) == 2
+
+
+def test_preset_rules_follow_the_running_version_without_touching_stored_data():
+    from app.rules.presets import apply_current_tuning
+    from app.rules.schema import RuleDef
+
+    stored = {   # a VOL-01 rule exactly as version 1 saved it
+        "conditions": [{"metric": "max_dwell_s", "zone": "all screen", "op": ">=", "value": 1}],
+        "vlm": {"prompt": "ancienne question", "scope": "person", "frames": 6, "span_s": 4,
+                "min_confidence": 0.7, "required": True, "recheck_s": 6},
+        "cooldown_s": 60, "severity": "critical", "requires_review": True, "message": "m"}
+    before = repr(stored)
+    live = apply_current_tuning("VOL-01", RuleDef.model_validate(stored))
+    assert live.vlm.recheck_s == 3 and live.vlm.max_parallel == 2 and "sac en plastique" in live.vlm.prompt
+    assert live.conditions[0].zone == "all screen" and live.conditions[0].value == 1
+    assert repr(stored) == before
+    custom = apply_current_tuning("CUSTOM", RuleDef.model_validate(stored))
+    assert custom.vlm.prompt == "ancienne question" and custom.vlm.recheck_s == 6

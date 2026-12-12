@@ -14,7 +14,7 @@ from sqlalchemy import func
 from sqlmodel import select
 
 from . import ai_gateway
-from .config import settings
+from .config import APP_VERSION, settings
 from .db import Alert, Camera, Rule, get_setting, session, set_setting, utcnow
 from .hub import hub
 from .pipeline import manager, probe_source, ref_path
@@ -51,7 +51,8 @@ def _camera_out(cam: Camera) -> dict:
 def status() -> dict:
     from .vision import resolve_device
 
-    return {"device": resolve_device(), "model": settings.yolo_model, "analysis_fps": settings.analysis_fps,
+    return {"version": APP_VERSION, "device": resolve_device(), "model": settings.yolo_model,
+            "analysis_fps": settings.analysis_fps,
             "ai_configured": ai_gateway.ai_configured(), "cameras": manager.status()}
 
 

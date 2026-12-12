@@ -18,13 +18,14 @@ from .config import settings
 from .db import Camera, Rule, session
 from .hub import hub
 from .rules.engine import ActiveRule, Candidate, Observation, PersonObs, RuleEngine
+from .rules.presets import apply_current_tuning
 from .rules.schema import RuleDef, VlmStep
 from .vision import (Detector, Person, annotate, assign_zones, zone_difference,
                      zone_occluded, zone_rect, zone_reference)
 
 log = logging.getLogger("framesense.pipeline")
 os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
-ai_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ai")
+ai_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="ai")
 
 
 def ref_path(camera_id: int, zone: str):
@@ -84,7 +85,8 @@ class CameraWorker(threading.Thread):
         active = []
         for r in rows:
             try:
-                active.append(ActiveRule(r.id, r.name, r.use_case, RuleDef.model_validate(r.definition)))
+                definition = apply_current_tuning(r.use_case, RuleDef.model_validate(r.definition))
+                active.append(ActiveRule(r.id, r.name, r.use_case, definition))
             except Exception as e:
                 log.warning("rule %s ignored: %s", r.id, e)
         self.engine.set_rules(active)
@@ -302,6 +304,10 @@ class CameraWorker(threading.Thread):
             return
         self.status["detail"] = ""
         positive = result["detected"] and result["confidence"] >= v.min_confidence
+        log.info("AI check %s cam=%s t=%.1f person=%s -> %s (detected=%s conf=%.2f, %s img, %.1fs) %s",
+                 c.rule.use_case, self.cam_id, c.t, c.subject, "ALERT" if positive else "nothing",
+                 result["detected"], result["confidence"], result["images"], result["latency_s"],
+                 result["explanation"][:160])
         self.engine.vlm_result(c.rule.id, positive, c.t)
         hub.publish({"type": "ai_check", "camera_id": self.cam_id, "rule": c.rule.name,
                      "use_case": c.rule.use_case, "positive": positive, **result})

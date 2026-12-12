@@ -4,6 +4,9 @@ from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+APP_VERSION = "2"   # shown in the interface; see "Versions and rollback" in the README
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="FS_", env_file=".env", extra="ignore")
 

@@ -80,9 +80,13 @@ def build_preset(use_case: str, zones: dict[str, str], params: dict) -> RuleDef:
             vlm=VlmStep(
                 prompt=("Ces images successives montrent une personne dans un rayon de magasin. "
                         "La personne place-t-elle un produit du rayon dans une poche de ses vêtements "
-                        "ou dans un sac personnel (sac à main, sac à dos), et non dans un panier ou un chariot ? "
+                        "ou dans un sac qu'elle porte ou qu'elle a apporté (sac à main, sac à dos, sac en plastique, "
+                        "sachet, cabas), et non dans un panier ou un chariot du magasin ? "
                         "Réponds detected=true uniquement si le geste est clairement visible."),
-                scope="person", frames=6, span_s=4, min_confidence=0.7, required=True, recheck_s=6),
+                # Version 2: each person is re-examined every 3 s (was 6 s) with overlapping 4 s windows,
+                # and two requests may run at once so the pace does not depend on the model's latency.
+                scope="person", frames=6, span_s=4, min_confidence=0.7, required=True,
+                recheck_s=3, min_interval_s=1.5, max_parallel=2),
             cooldown_s=60, severity="critical", requires_review=True,
             message="Suspicion : produit placé dans une poche ou un sac personnel. À vérifier par un opérateur.")
     if use_case == "SEC-01":
@@ -106,3 +110,25 @@ def build_preset(use_case: str, zones: dict[str, str], params: dict) -> RuleDef:
             cooldown_s=600, severity="info",
             message="Emplacement produit vide.")
     raise KeyError(use_case)
+
+
+# AI settings that belong to the application version rather than to an individual rule.
+_AI_TUNING = ("prompt", "frames", "span_s", "min_confidence", "required", "recheck_s", "min_interval_s", "max_parallel")
+
+
+def apply_current_tuning(use_case: str, definition: RuleDef) -> RuleDef:
+    """Give a rule created from a preset the AI settings of the version that is running.
+
+    The stored rule is never modified: zones and thresholds stay the user's, while the question
+    asked to the model and its pacing come from the code. Deploying an earlier version therefore
+    brings back exactly its behaviour, and a newer version improves existing rules without
+    anyone having to recreate them.
+    """
+    if use_case not in PRESETS or definition.vlm is None:
+        return definition
+    placeholder = {z["role"]: "_" for z in PRESETS[use_case]["zones"]}
+    reference = build_preset(use_case, placeholder, {}).vlm
+    if reference is None:
+        return definition
+    vlm = definition.vlm.model_copy(update={k: getattr(reference, k) for k in _AI_TUNING})
+    return definition.model_copy(update={"vlm": vlm})

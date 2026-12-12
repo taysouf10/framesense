@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from .api import router
 from .auth import AuthMiddleware
 from .auth import router as auth_router
-from .config import settings
+from .config import APP_VERSION, settings
 from .db import init_db
 from .hub import hub
 from .pipeline import manager
@@ -43,6 +43,7 @@ async def lifespan(app: FastAPI):
     hub.loop = asyncio.get_running_loop()
     from .ai_gateway import ai_config
     cfg = ai_config()
+    log.info("FrameSense version %s", APP_VERSION)
     log.info("AI engine: url=%s model=%s key=…%s (source: %s)", cfg["base_url"] or "-", cfg["model"],
              cfg["key_hint"] or "none", cfg["key_source"] or "none")
     watcher = None
@@ -57,7 +58,7 @@ async def lifespan(app: FastAPI):
 
 
 init_db()
-app = FastAPI(title="FrameSense POC", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="FrameSense POC", version=APP_VERSION, lifespan=lifespan)
 app.add_middleware(AuthMiddleware)
 app.include_router(auth_router)
 app.include_router(router)

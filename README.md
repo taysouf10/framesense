@@ -103,6 +103,19 @@ cd backend && pytest                              # rule engine and AI gateway t
 
 Settings are environment variables prefixed `FS_` (see `.env.example` and `backend/app/config.py`).
 
+## Versions and rollback
+
+| Version | Where | What changed |
+|---|---|---|
+| 1 | branch `release/v1` | Baseline. Shoplifting check: each person every 6 s, one AI request at a time. |
+| 2 | branch `release/v2` | Each person every 3 s, two AI requests at once, plastic bags and carrier bags count as personal bags. |
+
+Rules created from a use case keep their zones and thresholds in the database, but the question
+asked to the AI model and its pacing come from the running code. Nothing in the database changes
+between versions, so going back is only a matter of deploying the older branch: on Railway,
+redeploy the service from the last commit of `release/v1` (or roll back to its deployment).
+The version in use is shown at the bottom of the **Moteur IA** tab.
+
 ## Known limits of this POC
 
 - Access control is a single shared password (`FS_PASSWORD`), off by default. Keycloak is in the target architecture, not the POC.

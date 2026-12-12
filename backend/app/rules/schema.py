@@ -34,6 +34,7 @@ class VlmStep(BaseModel):
     required: bool = False     # True: never alert without a positive AI answer
     recheck_s: float = Field(default=10, ge=1)  # wait before asking again about the same person
     min_interval_s: float = Field(default=3, ge=0)  # minimum time between two AI requests of this rule
+    max_parallel: int = Field(default=1, ge=1, le=4)  # AI requests of this rule that may run at the same time
 
 
 class RuleDef(BaseModel):

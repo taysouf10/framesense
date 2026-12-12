@@ -54,7 +54,7 @@ class _State:
     since: float | None = None
     false_since: float | None = None
     last_fired: float = NEVER
-    vlm_pending: bool = False
+    vlm_inflight: int = 0
     last_vlm: float = NEVER
     vlm_checked: dict[int | None, float] = field(default_factory=dict)
 
@@ -155,7 +155,7 @@ class RuleEngine:
                 continue
             subject = None
             if d.vlm:
-                if st.vlm_pending or obs.t - st.last_vlm < d.vlm.min_interval_s:
+                if st.vlm_inflight >= d.vlm.max_parallel or obs.t - st.last_vlm < d.vlm.min_interval_s:
                     continue
                 # ask about the person/scene checked least recently, at most every recheck_s
                 pool: list[int | None] = list(dict.fromkeys(subjects)) or [None]
@@ -163,7 +163,7 @@ class RuleEngine:
                 subject = pool[0]
                 if obs.t - st.vlm_checked.get(subject, NEVER) < d.vlm.recheck_s:
                     continue
-                st.vlm_pending = True
+                st.vlm_inflight += 1
                 st.last_vlm = obs.t
                 st.vlm_checked[subject] = obs.t
             else:
@@ -176,6 +176,6 @@ class RuleEngine:
         """Called when the contextual analysis of a candidate has finished."""
         st = self.state.get(rule_id)
         if st:
-            st.vlm_pending = False
+            st.vlm_inflight = max(st.vlm_inflight - 1, 0)
             if fired:
                 st.last_fired = t
