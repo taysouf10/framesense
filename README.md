@@ -26,7 +26,7 @@ the model proposes a JSON rule, the platform checks it can execute it, you confi
  ┌────────▼──────────────────────────── Docker Compose (one machine) ─┐
  │ backend (FastAPI)                                                  │
  │   ingestion   OpenCV/FFmpeg, reconnection, latest-frame grabbing   │
- │   vision      YOLO11 pose + ByteTrack, zones, posture              │
+ │   vision      YOLO11 detector + ByteTrack, zones, pose for falls   │
  │   rules       JSON rules: counting, conditions, durations          │
  │   AI gateway  OpenAI-compatible client, strict JSON answers ───────┼──► Qwen-VL on a
  │   events      dedup, snapshot + H.264 extract, SQLite, WebSocket   │    serverless GPU (Modal)

@@ -14,7 +14,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Bake the vision model into the image so the first start needs no download
-RUN python -c "from ultralytics import YOLO; YOLO('yolo11n-pose.pt')"
+RUN python -c "from ultralytics import YOLO; [YOLO(m) for m in ('yolo11s.pt', 'yolo11m.pt', 'yolo11n-pose.pt')]"
 
 COPY app app
 

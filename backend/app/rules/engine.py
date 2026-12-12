@@ -67,6 +67,8 @@ class DwellTracker:
 
     def update(self, obs: Observation) -> None:
         for p in obs.persons:
+            if p.tid < 0:        # not confirmed by the tracker yet: no stable identity
+                continue
             for z in p.zones:
                 key = (p.tid, z)
                 self.enter.setdefault(key, obs.t)

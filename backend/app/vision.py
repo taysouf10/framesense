@@ -53,40 +53,87 @@ def is_fallen(box: tuple[float, float, float, float], kpts: np.ndarray | None) -
     return aspect > 1.5
 
 
+def _iou(a, b) -> float:
+    x1, y1, x2, y2 = max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])
+    inter = max(x2 - x1, 0.0) * max(y2 - y1, 0.0)
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / union if union > 0 else 0.0
+
+
 class Detector:
-    """YOLO pose model + ByteTrack. One instance per camera (tracker state is per stream)."""
+    """Person detector + ByteTrack. One instance per camera (tracker state is per stream).
+
+    Every detection is reported. A person the tracker has not confirmed yet gets a
+    temporary negative id: it counts in zones immediately, but has no dwell time.
+    """
 
     def __init__(self) -> None:
         from ultralytics import YOLO
 
         with _load_lock:  # first use may download the weights
             self.model = YOLO(settings.yolo_model)
+            self.pose = None
         self.device = resolve_device()
+        self.tracker = self._new_tracker()
+
+    @staticmethod
+    def _new_tracker():
+        from ultralytics.trackers.byte_tracker import BYTETracker
+        from ultralytics.utils import IterableSimpleNamespace
+
+        args = IterableSimpleNamespace(
+            tracker_type="bytetrack", track_high_thresh=0.25, track_low_thresh=0.1,
+            new_track_thresh=0.25, track_buffer=30, match_thresh=0.8, fuse_score=True)
+        try:
+            return BYTETracker(args=args)
+        except TypeError:                     # older library versions
+            return BYTETracker(args=args, frame_rate=30)
 
     def reset(self) -> None:
         """Forget tracks (new video, loop restart)."""
-        predictor = getattr(self.model, "predictor", None)
-        if predictor is not None and getattr(predictor, "trackers", None):
-            for tracker in predictor.trackers:
-                tracker.reset()
+        self.tracker = self._new_tracker()
 
-    def detect(self, frame: np.ndarray) -> list[Person]:
-        result = self.model.track(
-            frame, persist=True, tracker="bytetrack.yaml", classes=[0],
-            conf=settings.detect_conf, imgsz=640, device=self.device, verbose=False,
-        )[0]
-        boxes = result.boxes
-        if boxes is None or boxes.id is None:
+    def _predict(self, model, frame):
+        return model.predict(frame, classes=[0], conf=settings.detect_conf, imgsz=settings.detect_imgsz,
+                             device=self.device, verbose=False)[0]
+
+    def _pose_keypoints(self, frame: np.ndarray, boxes: np.ndarray) -> list[np.ndarray | None]:
+        """Run the pose model and attach its keypoints to the detector's boxes by overlap."""
+        if self.pose is None:
+            from ultralytics import YOLO
+
+            with _load_lock:
+                self.pose = YOLO(settings.pose_model)
+        r = self._predict(self.pose, frame)
+        if r.keypoints is None or len(r.boxes) == 0:
+            return [None] * len(boxes)
+        pose_boxes, kpts = r.boxes.xyxy.cpu().numpy(), r.keypoints.data.cpu().numpy()
+        out = []
+        for box in boxes:
+            ious = [_iou(box, pb) for pb in pose_boxes]
+            best = int(np.argmax(ious))
+            out.append(kpts[best] if ious[best] > 0.5 else None)
+        return out
+
+    def detect(self, frame: np.ndarray, with_pose: bool = False) -> list[Person]:
+        result = self._predict(self.model, frame)
+        boxes = result.boxes.cpu().numpy()
+        if len(boxes) == 0:
             return []
-        xyxy = boxes.xyxy.cpu().numpy()
-        ids = boxes.id.int().cpu().tolist()
-        confs = boxes.conf.cpu().tolist()
-        kpts = result.keypoints.data.cpu().numpy() if result.keypoints is not None else None
+        tracks = self.tracker.update(boxes, frame)   # rows: x1, y1, x2, y2, track id, score, class, detection index
+        ids = {int(t[-1]): int(t[4]) for t in tracks}
+        xyxy = boxes.xyxy
+        if result.keypoints is not None:             # the main model is itself a pose model
+            kpts = list(result.keypoints.data.cpu().numpy())
+        elif with_pose:
+            kpts = self._pose_keypoints(frame, xyxy)
+        else:
+            kpts = [None] * len(boxes)
         people = []
-        for i, tid in enumerate(ids):
+        for i in range(len(boxes)):
             box = tuple(float(v) for v in xyxy[i])
-            k = kpts[i] if kpts is not None and i < len(kpts) else None
-            people.append(Person(tid=tid, box=box, conf=confs[i], keypoints=k, fallen=is_fallen(box, k)))
+            people.append(Person(tid=ids.get(i, -(i + 1)), box=box, conf=float(boxes.conf[i]),
+                                 keypoints=kpts[i], fallen=is_fallen(box, kpts[i])))
         return people
 
 
@@ -166,6 +213,6 @@ def annotate(frame: np.ndarray, people: list[Person], zones: list[dict], counts:
         x1, y1, x2, y2 = (int(v) for v in p.box)
         color = (0, 0, 255) if p.fallen else (80, 200, 80)
         cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
-        tag = f"#{p.tid}" + (" CHUTE ?" if p.fallen else "")
+        tag = (f"#{p.tid}" if p.tid >= 0 else "") + (" CHUTE ?" if p.fallen else "")
         cv2.putText(out, tag, (x1, max(y1 - 6, 14)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2, cv2.LINE_AA)
     return out

@@ -64,6 +64,7 @@ class CameraWorker(threading.Thread):
         self.ring: deque[tuple[float, bytes, dict[int, tuple]]] = deque()
         self.refs: dict[str, np.ndarray] = {}
         self.diff_zones: set[str] = set()
+        self.need_pose = False
         self.zone_diff: dict[str, float | None] = {}
         self._last_diff_t = float("-inf")
         self._last_stats = 0.0
@@ -88,6 +89,7 @@ class CameraWorker(threading.Thread):
         self.engine.set_rules(active)
         self.diff_zones = {c.zone for r in active for c in r.definition.conditions
                            if c.metric == "zone_diff" and c.zone}
+        self.need_pose = any(c.metric == "fallen_count" for r in active for c in r.definition.conditions)
 
     def load_refs(self) -> None:
         self.refs = {}
@@ -217,7 +219,7 @@ class CameraWorker(threading.Thread):
                                interpolation=cv2.INTER_AREA)
             h, w = frame.shape[:2]
         zones = self.zones
-        people = self.detector.detect(frame)
+        people = self.detector.detect(frame, with_pose=self.need_pose)
         assign_zones(people, zones, w, h)
         counts = {z["name"]: sum(1 for p in people if z["name"] in p.zones) for z in zones}
 

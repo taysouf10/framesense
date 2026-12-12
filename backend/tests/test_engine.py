@@ -131,3 +131,11 @@ def test_validation_reports_unknown_zone():
 def test_all_presets_build():
     for use_case in PRESETS:
         assert build_preset(use_case, ZONES, {}).conditions
+
+
+def test_unconfirmed_people_count_but_have_no_dwell_time():
+    eng = engine_for("CAI-02", max_people=1, duration_s=2)
+    frame = ([PersonObs(-1, {"file"}), PersonObs(-2, {"file"})], {})
+    assert run(eng, [frame] * 10)[0][0] == 2.0
+    eng = engine_for("CAI-03", max_wait_s=5)
+    assert run(eng, [([PersonObs(-1, {"file"})], {})] * 60) == []

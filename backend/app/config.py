@@ -8,10 +8,12 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="FS_", env_file=".env", extra="ignore")
 
     data_dir: Path = Path("data")
-    yolo_model: str = "yolo11n-pose.pt"
+    yolo_model: str = "yolo11s.pt"           # person detector (yolo11m.pt is more reliable on hard CCTV views)
+    pose_model: str = "yolo11n-pose.pt"      # only run on cameras that have a fall rule
+    detect_imgsz: int = 640
     device: str = "auto"            # auto | cpu | cuda | cuda:0
     analysis_fps: float = 6.0       # frames analysed per second and per camera
-    detect_conf: float = 0.35
+    detect_conf: float = 0.25
     clip_seconds: float = 10.0      # length of the video extract saved with an alert
     live_width: int = 960           # width of the annotated live view
 

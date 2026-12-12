@@ -15,7 +15,7 @@ WORKDIR /app
 RUN pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu
 COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-RUN python -c "from ultralytics import YOLO; YOLO('yolo11n-pose.pt')"
+RUN python -c "from ultralytics import YOLO; [YOLO(m) for m in ('yolo11s.pt', 'yolo11m.pt', 'yolo11n-pose.pt')]"
 COPY backend/app app
 COPY --from=web /web/dist /app/static
 
