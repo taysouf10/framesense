@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
-  Alert as MuiAlert, AppBar, Badge, Box, Chip, Container, CssBaseline, Snackbar, Tab, Tabs,
-  ThemeProvider, Toolbar, Typography, createTheme,
+  Alert as MuiAlert, AppBar, Badge, Box, Button, Card, CardContent, Chip, Container, CssBaseline, Snackbar,
+  Stack, Tab, Tabs, TextField, ThemeProvider, Toolbar, Typography, createTheme,
 } from '@mui/material'
 import { api, useLive } from './api'
 import Dashboard from './pages/Dashboard'
@@ -18,6 +18,43 @@ const theme = createTheme({
 })
 
 const TABS = ['Tableau de bord', 'Caméras', 'Règles', 'Alertes', 'Moteur IA']
+
+function Login({ onDone }) {
+  const [password, setPassword] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const submit = async (e) => {
+    e.preventDefault()
+    setBusy(true); setError('')
+    try { await api.post('/login', { password }); onDone() } catch (err) { setError(err.message) } finally { setBusy(false) }
+  }
+  return (
+    <Container maxWidth="xs" sx={{ pt: 14 }}>
+      <Card variant="outlined">
+        <CardContent component="form" onSubmit={submit}>
+          <Stack spacing={2}>
+            <Typography variant="h6">FrameSense</Typography>
+            <TextField autoFocus type="password" label="Mot de passe" value={password}
+              onChange={(e) => setPassword(e.target.value)} error={!!error} helperText={error} />
+            <Button type="submit" variant="contained" disabled={busy || !password}>Se connecter</Button>
+          </Stack>
+        </CardContent>
+      </Card>
+    </Container>
+  )
+}
+
+function Root() {
+  const [session, setSession] = useState(null)
+  const check = useCallback(() => api.get('/session').then(setSession).catch(() => setSession({ authenticated: true })), [])
+  useEffect(() => { check() }, [check])
+  return (
+    <ThemeProvider theme={theme}>
+      <CssBaseline />
+      {session && (session.authenticated ? <App /> : <Login onDone={check} />)}
+    </ThemeProvider>
+  )
+}
 
 function App() {
   const [tab, setTab] = useState(0)
@@ -42,8 +79,7 @@ function App() {
   const shared = { cameras, alerts, live, loadCameras, loadAlerts, setAlerts, notify, goTo: setTab }
 
   return (
-    <ThemeProvider theme={theme}>
-      <CssBaseline />
+    <>
       <AppBar position="sticky" elevation={0}>
         <Toolbar sx={{ gap: 3 }}>
           <Typography variant="h6">FrameSense</Typography>
@@ -73,8 +109,8 @@ function App() {
           </MuiAlert>
         ) : undefined}
       </Snackbar>
-    </ThemeProvider>
+    </>
   )
 }
 
-createRoot(document.getElementById('root')).render(<App />)
+createRoot(document.getElementById('root')).render(<Root />)

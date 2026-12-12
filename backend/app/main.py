@@ -2,11 +2,14 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 
 from .api import router
+from .auth import AuthMiddleware
+from .auth import router as auth_router
 from .config import settings
 from .db import init_db
 from .hub import hub
@@ -25,6 +28,8 @@ async def lifespan(app: FastAPI):
 
 init_db()
 app = FastAPI(title="FrameSense POC", version="0.1.0", lifespan=lifespan)
+app.add_middleware(AuthMiddleware)
+app.include_router(auth_router)
 app.include_router(router)
 app.mount("/media", StaticFiles(directory=settings.media_dir), name="media")
 
@@ -39,3 +44,8 @@ async def websocket(ws: WebSocket) -> None:
         pass
     finally:
         hub.disconnect(ws)
+
+
+# Single-container deployments: the backend also serves the built interface.
+if settings.static_dir and Path(settings.static_dir).is_dir():
+    app.mount("/", StaticFiles(directory=settings.static_dir, html=True), name="web")

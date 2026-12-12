@@ -54,6 +54,13 @@ With an NVIDIA GPU on the host (faster detection, more cameras):
 docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
 ```
 
+### Single container on a cloud host (Railway and similar)
+
+The root `Dockerfile` builds one image with the interface and the backend. Mount a volume
+at `/data` and set `FS_PASSWORD`: the interface then asks for that password. Always set it
+when the URL is public. A cloud host only sees cameras that are reachable from the internet,
+so this mode is mainly for uploaded recordings.
+
 ### Qwen-VL on Modal
 
 ```bash
@@ -92,7 +99,7 @@ Settings are environment variables prefixed `FS_` (see `.env.example` and `backe
 
 ## Known limits of this POC
 
-- No login yet (Keycloak is in the target architecture, not the POC). Keep it on a trusted network.
+- Access control is a single shared password (`FS_PASSWORD`), off by default. Keycloak is in the target architecture, not the POC.
 - Fall detection is a posture heuristic; RAY-01 is a visual difference against a reference.
   Both are meant to be measured on real footage, then tuned or replaced.
 - Recall cannot be measured from the alert list alone: the benchmark needs annotated videos.

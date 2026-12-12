@@ -15,6 +15,11 @@ class Settings(BaseSettings):
     clip_seconds: float = 10.0      # length of the video extract saved with an alert
     live_width: int = 960           # width of the annotated live view
 
+    # Access control: when set, the interface asks for this password (use it for any public deployment)
+    password: str = ""
+    # Folder holding the built web interface, served by the backend in single-container deployments
+    static_dir: str = ""
+
     # Multimodal AI (any OpenAI-compatible endpoint: vLLM on Modal, Ollama, ...)
     vlm_base_url: str = ""          # e.g. https://<workspace>--framesense-qwen-serve.modal.run/v1
     vlm_api_key: str = ""
