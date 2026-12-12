@@ -81,10 +81,13 @@ function App() {
   return (
     <>
       <AppBar position="sticky" elevation={0}>
-        <Toolbar sx={{ gap: 3 }}>
-          <Typography variant="h6">FrameSense</Typography>
+        <Toolbar sx={{ columnGap: 3, flexWrap: 'wrap', justifyContent: 'space-between' }}>
+          <Typography variant="h6" sx={{ py: { xs: 1, md: 0 } }}>FrameSense</Typography>
           <Tabs value={tab} onChange={(_, v) => setTab(v)} textColor="inherit"
-            TabIndicatorProps={{ style: { background: '#fff' } }} sx={{ flexGrow: 1 }}>
+            variant="scrollable" scrollButtons="auto" allowScrollButtonsMobile
+            TabIndicatorProps={{ style: { background: '#fff' } }}
+            sx={{ flexGrow: 1, order: { xs: 3, md: 0 }, width: { xs: '100%', md: 'auto' }, minWidth: 0,
+              '& .MuiTabs-scrollButtons.Mui-disabled': { opacity: 0.3 } }}>
             {TABS.map((t, i) => (
               <Tab key={t} label={i === 3 ? <Badge badgeContent={pending} color="error" max={99}>{t}&nbsp;&nbsp;</Badge> : t} />
             ))}
@@ -93,7 +96,7 @@ function App() {
             color={live.connected ? 'success' : 'default'} />
         </Toolbar>
       </AppBar>
-      <Container maxWidth="xl" sx={{ py: 3 }}>
+      <Container maxWidth="xl" sx={{ py: { xs: 2, md: 3 } }}>
         <Box hidden={tab !== 0}>{tab === 0 && <Dashboard {...shared} />}</Box>
         {tab === 1 && <Cameras {...shared} />}
         {tab === 2 && <Rules {...shared} />}

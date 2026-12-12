@@ -146,14 +146,14 @@ export default function Rules({ cameras, notify }) {
 
   return (
     <Stack spacing={2}>
-      <Stack direction="row" alignItems="center" spacing={1}>
+      <Stack direction="row" alignItems="center" spacing={1} flexWrap="wrap" useFlexGap>
         <Typography variant="h6" sx={{ flexGrow: 1 }}>Règles métier</Typography>
         <Button variant="outlined" disabled={!cameras.length || !presets} onClick={() => setDialog('prompt')}>Créer par consigne</Button>
         <Button variant="contained" disabled={!cameras.length || !presets} onClick={() => setDialog('preset')}>Activer un cas d'usage</Button>
       </Stack>
       {!cameras.length && <MuiAlert severity="info">Ajoutez d'abord une source vidéo et ses zones.</MuiAlert>}
-      <Card variant="outlined">
-        <Table>
+      <Card variant="outlined" sx={{ overflowX: 'auto' }}>
+        <Table sx={{ minWidth: 640 }}>
           <TableHead>
             <TableRow>
               <TableCell>Cas</TableCell><TableCell>Règle</TableCell><TableCell>Caméra</TableCell>

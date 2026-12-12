@@ -2,7 +2,7 @@ import React, { useState } from 'react'
 import {
   Alert as MuiAlert, Box, Button, Card, CardActions, CardContent, Chip, Dialog, DialogActions, DialogContent,
   DialogTitle, FormControlLabel, Grid2 as Grid, IconButton, MenuItem, Stack, Switch, Tab, Tabs, TextField,
-  Tooltip, Typography,
+  Tooltip, Typography, useMediaQuery,
 } from '@mui/material'
 import DeleteIcon from '@mui/icons-material/DeleteOutline'
 import { api, STATE_COLOR, STATE_LABEL } from '../api'
@@ -86,6 +86,7 @@ function ZoneEditor({ camera, onClose, onSaved, notify }) {
   const [dirty, setDirty] = useState(false)
   const [error, setError] = useState('')
   const [stamp] = useState(Date.now())
+  const small = useMediaQuery('(max-width:700px)')
 
   const click = (e) => {
     const r = e.currentTarget.getBoundingClientRect()
@@ -112,7 +113,7 @@ function ZoneEditor({ camera, onClose, onSaved, notify }) {
   const pts = (points) => points.map((p) => p.join(',')).join(' ')
 
   return (
-    <Dialog open onClose={onClose} fullWidth maxWidth="lg">
+    <Dialog open onClose={onClose} fullWidth maxWidth="lg" fullScreen={small}>
       <DialogTitle>Zones d'intérêt — {camera.name}</DialogTitle>
       <DialogContent>
         <Grid container spacing={2}>
@@ -149,7 +150,7 @@ function ZoneEditor({ camera, onClose, onSaved, notify }) {
                 <MenuItem value="feet">ses pieds sont dans la zone (sol, allée, file)</MenuItem>
                 <MenuItem value="center">son buste est dans la zone (poste de caisse, comptoir)</MenuItem>
               </TextField>
-              <Stack direction="row" spacing={1}>
+              <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
                 <Button variant="outlined" disabled={draft.length < 3 || !name.trim()} onClick={addZone}>Ajouter la zone</Button>
                 <Button disabled={!draft.length} onClick={() => setDraft([])}>Effacer le tracé</Button>
               </Stack>
@@ -199,7 +200,7 @@ export default function Cameras({ cameras, live, loadCameras, notify }) {
 
   return (
     <Stack spacing={2}>
-      <Stack direction="row" alignItems="center">
+      <Stack direction="row" alignItems="center" flexWrap="wrap" useFlexGap rowGap={1}>
         <Typography variant="h6" sx={{ flexGrow: 1 }}>Sources vidéo</Typography>
         <Button variant="contained" onClick={() => setAdding(true)}>Ajouter une source</Button>
       </Stack>
@@ -223,7 +224,7 @@ export default function Cameras({ cameras, live, loadCameras, notify }) {
                     {cam.zones.length ? `Zones : ${cam.zones.map((z) => z.name).join(', ')}` : 'Aucune zone définie'}
                   </Typography>
                 </CardContent>
-                <CardActions>
+                <CardActions sx={{ flexWrap: 'wrap', rowGap: 0.5 }}>
                   <FormControlLabel sx={{ ml: 0.5, flexGrow: 1 }} label="Analyse active"
                     control={<Switch checked={cam.enabled} onChange={(e) => patch(cam, { enabled: e.target.checked })} />} />
                   {cam.kind === 'file' && (

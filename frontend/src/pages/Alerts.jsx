@@ -42,7 +42,7 @@ function AlertCard({ alert, camera, onReview }) {
             {alert.ai.confidence != null && ` — confiance ${Math.round(alert.ai.confidence * 100)} %, ${alert.ai.latency_s} s`}
           </MuiAlert>
         )}
-        <Stack direction="row" spacing={1} mt={1.5}>
+        <Stack direction="row" spacing={1} mt={1.5} flexWrap="wrap" useFlexGap>
           <Button size="small" disabled={!alert.clip} onClick={() => setShowClip((s) => !s)}>
             {showClip ? "Voir l'image" : alert.clip ? "Voir l'extrait vidéo" : 'Extrait en préparation…'}
           </Button>
@@ -77,7 +77,7 @@ export default function Alerts({ alerts, cameras, setAlerts, notify }) {
 
   return (
     <Stack spacing={2}>
-      <Stack direction="row" spacing={2} alignItems="center">
+      <Stack direction="row" spacing={2} alignItems="center" flexWrap="wrap" useFlexGap>
         <Typography variant="h6" sx={{ flexGrow: 1 }}>Alertes ({shown.length})</Typography>
         <TextField select size="small" label="Statut" value={status} onChange={(e) => setStatus(e.target.value)} sx={{ minWidth: 160 }}>
           <MenuItem value="all">Tous</MenuItem>
@@ -89,8 +89,8 @@ export default function Alerts({ alerts, cameras, setAlerts, notify }) {
         </TextField>
       </Stack>
       {summary.length > 0 && (
-        <Card variant="outlined">
-          <Table size="small">
+        <Card variant="outlined" sx={{ overflowX: 'auto' }}>
+          <Table size="small" sx={{ minWidth: 560 }}>
             <TableHead>
               <TableRow>
                 <TableCell>Cas d'usage</TableCell><TableCell align="right">Alertes</TableCell>
