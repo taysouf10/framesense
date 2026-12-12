@@ -16,11 +16,17 @@ from sqlmodel import select
 from . import ai_gateway
 from .config import settings
 from .db import Alert, Camera, Rule, get_setting, session, set_setting, utcnow
+from .hub import hub
 from .pipeline import manager, probe_source, ref_path
 from .rules.presets import PRESETS, build_preset
 from .rules.schema import METRICS_HELP, RuleDef, validate_rule
 
 router = APIRouter(prefix="/api")
+
+
+def _changed(scope: str) -> None:
+    """Tell every open page (any device) that cameras, rules or alerts changed, so none shows stale data."""
+    hub.publish({"type": "changed", "scope": scope})
 
 
 def _get(model, item_id: int):
@@ -95,6 +101,7 @@ def create_camera(body: CameraIn) -> dict:
         s.refresh(cam)
     if cam.enabled:
         manager.start(cam)
+    _changed("cameras")
     return _camera_out(cam)
 
 
@@ -115,6 +122,7 @@ def upload_video(name: str = Form(...), file: UploadFile = File(...)) -> dict:
         s.commit()
         s.refresh(cam)
     manager.start(cam)
+    _changed("cameras")
     return _camera_out(cam)
 
 
@@ -132,6 +140,7 @@ def update_camera(cam_id: int, body: CameraPatch) -> dict:
         s.commit()
         s.refresh(cam)
     manager.start(cam) if cam.enabled else manager.stop(cam.id)
+    _changed("cameras")
     return _camera_out(cam)
 
 
@@ -146,6 +155,8 @@ def delete_camera(cam_id: int) -> dict:
             s.delete(rule)
         s.delete(cam)
         s.commit()
+    _changed("cameras")
+    _changed("rules")
     return {"ok": True}
 
 
@@ -165,6 +176,7 @@ def set_zones(cam_id: int, zones: list[Zone]) -> dict:
     worker = manager.get(cam_id)
     if worker:
         worker.set_zones(cam.zones)
+    _changed("cameras")
     return _camera_out(cam)
 
 
@@ -173,6 +185,7 @@ def capture_reference(cam_id: int, zone: str) -> dict:
     worker = manager.get(cam_id)
     if not worker or not worker.capture_reference(zone):
         raise HTTPException(409, "La caméra doit être en cours d'analyse et la zone doit exister")
+    _changed("cameras")
     return {"ok": True}
 
 
@@ -290,6 +303,7 @@ def create_rule(body: RuleIn) -> dict:
         s.commit()
         s.refresh(rule)
     manager.reload_rules(rule.camera_id)
+    _changed("rules")
     return {"rule": rule.model_dump(mode="json"), "validation": validation}
 
 
@@ -312,6 +326,7 @@ def update_rule(rule_id: int, body: RulePatch) -> Rule:
         s.commit()
         s.refresh(rule)
     manager.reload_rules(rule.camera_id)
+    _changed("rules")
     return rule
 
 
@@ -325,6 +340,7 @@ def delete_rule(rule_id: int) -> dict:
         s.delete(rule)
         s.commit()
     manager.reload_rules(cam_id)
+    _changed("rules")
     return {"ok": True}
 
 
@@ -368,6 +384,7 @@ def review_alert(alert_id: int, body: ReviewIn) -> Alert:
         s.add(alert)
         s.commit()
         s.refresh(alert)
+    _changed("alerts")
     return alert
 
 

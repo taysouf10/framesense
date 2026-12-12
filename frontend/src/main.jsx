@@ -66,24 +66,31 @@ function App() {
   const loadAlerts = useCallback(() => api.get('/alerts?limit=200').then(setAlerts).catch(() => {}), [])
   useEffect(() => { loadCameras(); loadAlerts() }, [loadCameras, loadAlerts])
 
+  const [rulesVersion, setRulesVersion] = useState(0)
   const live = useLive((m) => {
     if (m.type === 'alert') {
-      setAlerts((a) => [m.alert, ...a])
+      setAlerts((a) => (a.some((x) => x.id === m.alert.id) ? a : [m.alert, ...a]))
       setToast(m.alert)
-    } else {
+    } else if (m.type === 'alert_clip') {
       setAlerts((a) => a.map((x) => (x.id === m.id ? { ...x, clip: m.clip } : x)))
+    } else if (m.type === 'changed' || m.type === 'resync') {
+      // Shared data was edited (possibly from another device) or events may have been missed: reload it.
+      const all = m.type === 'resync'
+      if (all || m.scope === 'cameras') loadCameras()
+      if (all || m.scope === 'alerts') loadAlerts()
+      if (all || m.scope === 'rules') setRulesVersion((v) => v + 1)
     }
   })
   const notify = useCallback((message, severity = 'success') => setToast({ title: message, severity, plain: true }), [])
   const pending = alerts.filter((a) => a.status === 'new').length
-  const shared = { cameras, alerts, live, loadCameras, loadAlerts, setAlerts, notify, goTo: setTab }
+  const shared = { cameras, alerts, live, loadCameras, loadAlerts, setAlerts, notify, goTo: setTab, rulesVersion }
 
   return (
     <>
       <AppBar position="sticky" elevation={0}>
         <Toolbar sx={{ columnGap: 3, flexWrap: 'wrap', justifyContent: 'space-between' }}>
           <Typography variant="h6" sx={{ py: { xs: 1, md: 0 } }}>FrameSense</Typography>
-          <Tabs value={tab} onChange={(_, v) => setTab(v)} textColor="inherit"
+          <Tabs value={tab} onChange={(_, v) => { setTab(v); loadCameras() }} textColor="inherit"
             variant="scrollable" scrollButtons="auto" allowScrollButtonsMobile
             TabIndicatorProps={{ style: { background: '#fff' } }}
             sx={{ flexGrow: 1, order: { xs: 3, md: 0 }, width: { xs: '100%', md: 'auto' }, minWidth: 0,

@@ -9,7 +9,7 @@ import { api, STATE_COLOR, STATE_LABEL } from '../api'
 
 const COLORS = ['#ffaa00', '#00b8d9', '#36b37e', '#ff5630', '#6554c0', '#ff8b00']
 
-function AddDialog({ open, onClose, onDone, notify }) {
+function AddDialog({ open, onClose, onDone, notify, reload }) {
   const [mode, setMode] = useState(0)
   const [name, setName] = useState('')
   const [url, setUrl] = useState('')
@@ -20,7 +20,8 @@ function AddDialog({ open, onClose, onDone, notify }) {
 
   const run = async (fn) => {
     setBusy(true); setError('')
-    try { await fn() } catch (e) { setError(e.message) } finally { setBusy(false) }
+    // reload even on error: a slow upload can succeed on the server after the browser gave up
+    try { await fn() } catch (e) { setError(e.message); reload?.() } finally { setBusy(false) }
   }
   const test = () => run(async () => setProbe(await api.post('/cameras/test', { source: url })))
   const save = () => run(async () => {
@@ -239,10 +240,11 @@ export default function Cameras({ cameras, live, loadCameras, notify }) {
           )
         })}
       </Grid>
-      <AddDialog open={adding} onClose={() => setAdding(false)} notify={notify}
+      <AddDialog open={adding} onClose={() => setAdding(false)} notify={notify} reload={loadCameras}
         onDone={() => { setAdding(false); loadCameras() }} />
       {editing && (
-        <ZoneEditor camera={editing} notify={notify} onClose={() => setEditing(null)} onSaved={loadCameras} />
+        <ZoneEditor camera={cameras.find((c) => c.id === editing.id) || editing} notify={notify}
+          onClose={() => setEditing(null)} onSaved={loadCameras} />
       )}
     </Stack>
   )

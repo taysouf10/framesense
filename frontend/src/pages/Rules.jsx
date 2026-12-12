@@ -128,13 +128,16 @@ function RuleDialog({ mode, cameras, presets, onClose, onDone, notify }) {
   )
 }
 
-export default function Rules({ cameras, notify }) {
+export default function Rules({ cameras, notify, rulesVersion }) {
   const [rules, setRules] = useState([])
   const [presets, setPresets] = useState(null)
   const [dialog, setDialog] = useState(null)
 
   const load = () => api.get('/rules').then(setRules).catch(() => {})
-  useEffect(() => { load(); api.get('/rules/capabilities').then((c) => setPresets(c.presets)).catch(() => {}) }, [])
+  useEffect(() => {
+    load()
+    if (!presets) api.get('/rules/capabilities').then((c) => setPresets(c.presets)).catch(() => {})
+  }, [rulesVersion, cameras.length])  // eslint-disable-line react-hooks/exhaustive-deps
 
   const toggle = async (r) => {
     try { await api.patch(`/rules/${r.id}`, { enabled: !r.enabled }); load() } catch (e) { notify(e.message, 'error') }

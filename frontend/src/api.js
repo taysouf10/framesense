@@ -27,28 +27,37 @@ export const api = {
   upload: (p, form) => request('POST', p, form, true),
 }
 
-/** Live channel: camera statistics, new alerts and AI analyses pushed by the backend. */
-export function useLive(onAlert) {
+/**
+ * Live channel: camera statistics, new alerts and AI analyses pushed by the backend.
+ * `onEvent` also receives {type: 'changed', scope} when another page or device edits shared data,
+ * and {type: 'resync'} whenever the page may have missed events (connection restored, tab shown again).
+ */
+export function useLive(onEvent) {
   const [stats, setStats] = useState({})
   const [checks, setChecks] = useState([])
   const [connected, setConnected] = useState(false)
-  const handler = useRef(onAlert)
-  handler.current = onAlert
+  const handler = useRef(onEvent)
+  handler.current = onEvent
 
   useEffect(() => {
     let ws, timer, ping, closed = false
+    const resync = () => {
+      api.get('/status').then((s) => setStats(s.cameras)).catch(() => {})
+      handler.current?.({ type: 'resync' })
+    }
     const connect = () => {
       const proto = location.protocol === 'https:' ? 'wss' : 'ws'
       ws = new WebSocket(`${proto}://${location.host}/ws`)
       ws.onopen = () => {
         setConnected(true)
         ping = setInterval(() => ws.readyState === 1 && ws.send('ping'), 20000)
+        resync()
       }
       ws.onmessage = (e) => {
         const m = JSON.parse(e.data)
         if (m.type === 'stats') setStats((s) => ({ ...s, [m.camera_id]: m }))
-        else if (m.type === 'alert' || m.type === 'alert_clip') handler.current?.(m)
         else if (m.type === 'ai_check') setChecks((c) => [{ ...m, at: new Date() }, ...c].slice(0, 20))
+        else handler.current?.(m)
       }
       ws.onclose = () => {
         setConnected(false)
@@ -57,8 +66,20 @@ export function useLive(onAlert) {
       }
     }
     connect()
-    api.get('/status').then((s) => setStats(s.cameras)).catch(() => {})
-    return () => { closed = true; clearTimeout(timer); clearInterval(ping); ws?.close() }
+    // Phones suspend background tabs and may silently drop the connection: catch up when shown again.
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return
+      if (ws && ws.readyState > 1) { clearTimeout(timer); connect() } else resync()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('pageshow', onVisible)
+    const safety = setInterval(() => document.visibilityState === 'visible' && resync(), 30000)
+    return () => {
+      closed = true; clearTimeout(timer); clearInterval(ping); clearInterval(safety)
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('pageshow', onVisible)
+      ws?.close()
+    }
   }, [])
 
   return { stats, checks, connected }
