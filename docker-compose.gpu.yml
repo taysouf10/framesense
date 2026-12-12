@@ -1,0 +1,14 @@
+# Override for a host with an NVIDIA GPU and the NVIDIA Container Toolkit.
+services:
+  backend:
+    build:
+      context: ./backend
+      args:
+        TORCH_INDEX: https://download.pytorch.org/whl/cu124
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

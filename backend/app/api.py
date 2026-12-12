@@ -1,0 +1,406 @@
+"""REST API: cameras, zones, rules, alerts, AI settings."""
+from __future__ import annotations
+
+import asyncio
+import re
+import shutil
+import time
+from typing import Any, Optional
+
+from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import func
+from sqlmodel import select
+
+from . import ai_gateway
+from .config import settings
+from .db import Alert, Camera, Rule, get_setting, session, set_setting, utcnow
+from .pipeline import manager, probe_source, ref_path
+from .rules.presets import PRESETS, build_preset
+from .rules.schema import METRICS_HELP, RuleDef, validate_rule
+
+router = APIRouter(prefix="/api")
+
+
+def _get(model, item_id: int):
+    with session() as s:
+        row = s.get(model, item_id)
+    if not row:
+        raise HTTPException(404, "Introuvable")
+    return row
+
+
+def _camera_out(cam: Camera) -> dict:
+    data = cam.model_dump(mode="json")
+    # never send stream credentials back to the browser
+    data["source"] = re.sub(r"//[^/@]+@", "//***@", cam.source) if cam.kind != "file" else cam.source.split("/")[-1]
+    data["references"] = [z["name"] for z in cam.zones or [] if ref_path(cam.id, z["name"]).exists()]
+    return data
+
+
+# ---------------------------------------------------------------- status
+
+@router.get("/status")
+def status() -> dict:
+    from .vision import resolve_device
+
+    return {"device": resolve_device(), "model": settings.yolo_model, "analysis_fps": settings.analysis_fps,
+            "ai_configured": ai_gateway.ai_configured(), "cameras": manager.status()}
+
+
+# ---------------------------------------------------------------- cameras
+
+class CameraIn(BaseModel):
+    name: str = Field(min_length=1)
+    source: str = Field(min_length=4)
+    enabled: bool = True
+
+
+class CameraPatch(BaseModel):
+    name: Optional[str] = None
+    source: Optional[str] = None
+    enabled: Optional[bool] = None
+    loop: Optional[bool] = None
+
+
+class Zone(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    anchor: str = "feet"
+    points: list[tuple[float, float]] = Field(min_length=3)
+
+
+@router.get("/cameras")
+def list_cameras() -> list[dict]:
+    with session() as s:
+        return [_camera_out(c) for c in s.exec(select(Camera).order_by(Camera.id)).all()]
+
+
+@router.post("/cameras/test")
+async def test_camera(body: dict) -> dict:
+    source = str(body.get("source", ""))
+    if not re.match(r"^(rtsp|rtsps|http|https)://", source):
+        raise HTTPException(400, "L'adresse doit commencer par rtsp://, rtsps://, http:// ou https://")
+    return await asyncio.to_thread(probe_source, source)
+
+
+@router.post("/cameras")
+def create_camera(body: CameraIn) -> dict:
+    if not re.match(r"^(rtsp|rtsps|http|https)://", body.source):
+        raise HTTPException(400, "L'adresse doit commencer par rtsp://, rtsps://, http:// ou https://")
+    cam = Camera(name=body.name, kind="rtsp", source=body.source, enabled=body.enabled)
+    with session() as s:
+        s.add(cam)
+        s.commit()
+        s.refresh(cam)
+    if cam.enabled:
+        manager.start(cam)
+    return _camera_out(cam)
+
+
+@router.post("/cameras/upload")
+def upload_video(name: str = Form(...), file: UploadFile = File(...)) -> dict:
+    ext = (file.filename or "").rsplit(".", 1)[-1].lower()
+    if ext not in ("mp4", "mov", "avi", "mkv", "webm"):
+        raise HTTPException(400, "Format non pris en charge (mp4, mov, avi, mkv, webm)")
+    path = settings.videos_dir / f"{int(time.time() * 1000)}.{ext}"
+    with path.open("wb") as out:
+        shutil.copyfileobj(file.file, out)
+    if not probe_source(str(path))["ok"]:
+        path.unlink(missing_ok=True)
+        raise HTTPException(400, "Vidéo illisible")
+    cam = Camera(name=name, kind="file", source=str(path))
+    with session() as s:
+        s.add(cam)
+        s.commit()
+        s.refresh(cam)
+    manager.start(cam)
+    return _camera_out(cam)
+
+
+@router.patch("/cameras/{cam_id}")
+def update_camera(cam_id: int, body: CameraPatch) -> dict:
+    with session() as s:
+        cam = s.get(Camera, cam_id)
+        if not cam:
+            raise HTTPException(404, "Caméra introuvable")
+        for key, value in body.model_dump(exclude_none=True).items():
+            if key == "source" and cam.kind == "file":
+                continue
+            setattr(cam, key, value)
+        s.add(cam)
+        s.commit()
+        s.refresh(cam)
+    manager.start(cam) if cam.enabled else manager.stop(cam.id)
+    return _camera_out(cam)
+
+
+@router.delete("/cameras/{cam_id}")
+def delete_camera(cam_id: int) -> dict:
+    manager.stop(cam_id)
+    with session() as s:
+        cam = s.get(Camera, cam_id)
+        if not cam:
+            raise HTTPException(404, "Caméra introuvable")
+        for rule in s.exec(select(Rule).where(Rule.camera_id == cam_id)).all():
+            s.delete(rule)
+        s.delete(cam)
+        s.commit()
+    return {"ok": True}
+
+
+@router.put("/cameras/{cam_id}/zones")
+def set_zones(cam_id: int, zones: list[Zone]) -> dict:
+    names = [z.name for z in zones]
+    if len(set(names)) != len(names):
+        raise HTTPException(400, "Deux zones portent le même nom")
+    with session() as s:
+        cam = s.get(Camera, cam_id)
+        if not cam:
+            raise HTTPException(404, "Caméra introuvable")
+        cam.zones = [z.model_dump(mode="json") for z in zones]
+        s.add(cam)
+        s.commit()
+        s.refresh(cam)
+    worker = manager.get(cam_id)
+    if worker:
+        worker.set_zones(cam.zones)
+    return _camera_out(cam)
+
+
+@router.post("/cameras/{cam_id}/zones/{zone}/reference")
+def capture_reference(cam_id: int, zone: str) -> dict:
+    worker = manager.get(cam_id)
+    if not worker or not worker.capture_reference(zone):
+        raise HTTPException(409, "La caméra doit être en cours d'analyse et la zone doit exister")
+    return {"ok": True}
+
+
+@router.get("/cameras/{cam_id}/snapshot.jpg")
+def snapshot(cam_id: int, raw: bool = False) -> Response:
+    """Latest frame; raw=1 returns it without boxes and zones (used by the zone editor)."""
+    worker = manager.get(cam_id)
+    if not worker or worker.latest_jpeg is None:
+        raise HTTPException(404, "Aucune image disponible")
+    data = worker.latest_jpeg
+    if raw:
+        import cv2
+
+        data = cv2.imencode(".jpg", worker.latest_frame, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()
+    return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/cameras/{cam_id}/stream")
+async def stream(cam_id: int) -> StreamingResponse:
+    """Annotated live view as MJPEG (works in a plain <img> tag)."""
+    async def frames():
+        seq = -1
+        while True:
+            worker = manager.get(cam_id)
+            if worker and worker.latest_jpeg is not None and worker.frame_seq != seq:
+                seq = worker.frame_seq
+                jpg = worker.latest_jpeg
+                yield b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(jpg)).encode() + b"\r\n\r\n" + jpg + b"\r\n"
+            await asyncio.sleep(0.08)
+
+    return StreamingResponse(frames(), media_type="multipart/x-mixed-replace; boundary=frame")
+
+
+# ---------------------------------------------------------------- rules
+
+class RuleIn(BaseModel):
+    name: str = Field(min_length=1)
+    camera_id: int
+    use_case: str = "CUSTOM"
+    enabled: bool = True
+    definition: RuleDef
+    source_prompt: Optional[str] = None
+
+
+class RulePatch(BaseModel):
+    name: Optional[str] = None
+    enabled: Optional[bool] = None
+    definition: Optional[RuleDef] = None
+
+
+class PresetIn(BaseModel):
+    camera_id: int
+    use_case: str
+    zones: dict[str, str] = {}
+    params: dict[str, float] = {}
+
+
+class PromptIn(BaseModel):
+    camera_id: int
+    prompt: str = Field(min_length=5)
+
+
+def _check(definition: RuleDef, cam: Camera) -> dict:
+    return validate_rule(definition, cam.zones or [], ai_gateway.ai_configured())
+
+
+@router.get("/rules/capabilities")
+def capabilities() -> dict:
+    return {"metrics": METRICS_HELP, "presets": PRESETS}
+
+
+@router.get("/rules")
+def list_rules() -> list[Rule]:
+    with session() as s:
+        return s.exec(select(Rule).order_by(Rule.id)).all()
+
+
+@router.post("/rules/from-preset")
+def preview_preset(body: PresetIn) -> dict:
+    """Build (without saving) the rule of a POC use case for the chosen zones."""
+    if body.use_case not in PRESETS:
+        raise HTTPException(404, "Cas d'usage inconnu")
+    cam = _get(Camera, body.camera_id)
+    try:
+        definition = build_preset(body.use_case, body.zones, body.params)
+    except KeyError as e:
+        raise HTTPException(400, f"Zone manquante pour ce cas d'usage : {e}") from e
+    return {"name": PRESETS[body.use_case]["name"], "use_case": body.use_case,
+            "definition": definition.model_dump(), "validation": _check(definition, cam)}
+
+
+@router.post("/rules/interpret")
+async def interpret(body: PromptIn) -> dict:
+    """Natural-language instruction -> proposed rule (not saved until the user confirms)."""
+    cam = _get(Camera, body.camera_id)
+    try:
+        out = await asyncio.to_thread(ai_gateway.interpret_rule, body.prompt, cam.zones or [])
+    except ai_gateway.AIError as e:
+        raise HTTPException(502, str(e)) from e
+    definition: RuleDef = out["definition"]
+    return {"name": out["name"], "use_case": "CUSTOM", "definition": definition.model_dump(),
+            "validation": _check(definition, cam), "latency_s": out["latency_s"], "model": out["model"]}
+
+
+@router.post("/rules")
+def create_rule(body: RuleIn) -> dict:
+    cam = _get(Camera, body.camera_id)
+    validation = _check(body.definition, cam)
+    if not validation["valid"]:
+        raise HTTPException(422, {"message": "Règle non exécutable", **validation})
+    rule = Rule(name=body.name, camera_id=body.camera_id, use_case=body.use_case, enabled=body.enabled,
+                definition=body.definition.model_dump(), source_prompt=body.source_prompt)
+    with session() as s:
+        s.add(rule)
+        s.commit()
+        s.refresh(rule)
+    manager.reload_rules(rule.camera_id)
+    return {"rule": rule.model_dump(mode="json"), "validation": validation}
+
+
+@router.patch("/rules/{rule_id}")
+def update_rule(rule_id: int, body: RulePatch) -> Rule:
+    with session() as s:
+        rule = s.get(Rule, rule_id)
+        if not rule:
+            raise HTTPException(404, "Règle introuvable")
+        if body.name is not None:
+            rule.name = body.name
+        if body.enabled is not None:
+            rule.enabled = body.enabled
+        if body.definition is not None:
+            validation = _check(body.definition, _get(Camera, rule.camera_id))
+            if not validation["valid"]:
+                raise HTTPException(422, {"message": "Règle non exécutable", **validation})
+            rule.definition = body.definition.model_dump()
+        s.add(rule)
+        s.commit()
+        s.refresh(rule)
+    manager.reload_rules(rule.camera_id)
+    return rule
+
+
+@router.delete("/rules/{rule_id}")
+def delete_rule(rule_id: int) -> dict:
+    with session() as s:
+        rule = s.get(Rule, rule_id)
+        if not rule:
+            raise HTTPException(404, "Règle introuvable")
+        cam_id = rule.camera_id
+        s.delete(rule)
+        s.commit()
+    manager.reload_rules(cam_id)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- alerts
+
+class ReviewIn(BaseModel):
+    status: str = Field(pattern="^(new|confirmed|rejected)$")
+    note: Optional[str] = None
+
+
+@router.get("/alerts")
+def list_alerts(status: Optional[str] = None, use_case: Optional[str] = None,
+                camera_id: Optional[int] = None, limit: int = 100) -> list[Alert]:
+    query = select(Alert).order_by(Alert.id.desc()).limit(min(limit, 500))
+    if status:
+        query = query.where(Alert.status == status)
+    if use_case:
+        query = query.where(Alert.use_case == use_case)
+    if camera_id:
+        query = query.where(Alert.camera_id == camera_id)
+    with session() as s:
+        return s.exec(query).all()
+
+
+@router.get("/alerts/stats")
+def alert_stats() -> dict:
+    with session() as s:
+        by_case = s.exec(select(Alert.use_case, func.count()).group_by(Alert.use_case)).all()
+        by_status = s.exec(select(Alert.status, func.count()).group_by(Alert.status)).all()
+    return {"by_use_case": dict(by_case), "by_status": dict(by_status)}
+
+
+@router.patch("/alerts/{alert_id}")
+def review_alert(alert_id: int, body: ReviewIn) -> Alert:
+    """Human verification: confirm or reject an alert (the basis for precision figures)."""
+    with session() as s:
+        alert = s.get(Alert, alert_id)
+        if not alert:
+            raise HTTPException(404, "Alerte introuvable")
+        alert.status, alert.review_note, alert.reviewed_at = body.status, body.note, utcnow()
+        s.add(alert)
+        s.commit()
+        s.refresh(alert)
+    return alert
+
+
+# ---------------------------------------------------------------- AI settings
+
+class AIConfigIn(BaseModel):
+    base_url: str = ""
+    api_key: Optional[str] = None      # None: keep the stored key
+    model: str = "qwen-vl"
+    enabled: bool = True
+
+
+def _ai_out() -> dict:
+    cfg = ai_gateway.ai_config()
+    return {"base_url": cfg["base_url"], "model": cfg["model"], "enabled": cfg["enabled"],
+            "has_api_key": bool(cfg.get("api_key")), "configured": ai_gateway.ai_configured()}
+
+
+@router.get("/ai/config")
+def get_ai_config() -> dict:
+    return _ai_out()
+
+
+@router.put("/ai/config")
+def put_ai_config(body: AIConfigIn) -> dict:
+    stored: dict[str, Any] = get_setting("ai")
+    stored.update(base_url=body.base_url.strip(), model=body.model.strip(), enabled=body.enabled)
+    if body.api_key is not None:
+        stored["api_key"] = body.api_key.strip()
+    set_setting("ai", stored)
+    return _ai_out()
+
+
+@router.post("/ai/test")
+async def test_ai() -> dict:
+    return await asyncio.to_thread(ai_gateway.health)

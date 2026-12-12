@@ -1,0 +1,99 @@
+# FrameSense — POC
+
+Intelligent video analysis for retail. Live cameras (RTSP) or recorded videos go in;
+alerts with a snapshot, a video extract and, where relevant, an explanation from a
+multimodal model come out.
+
+This POC covers the six use cases of the POC scope:
+
+| Case | What triggers it | How |
+|---|---|---|
+| CAI-01 | Customer at an open till with no cashier for 30 s | detection + zones + timer |
+| CAI-02 | More than 5 customers in a queue for 20 s | detection + zones + timer |
+| CAI-03 | A customer waits more than 5 min | tracking + dwell time |
+| VOL-01 | Product put in a pocket or personal bag | presence in shelf zone, then Qwen-VL on a 6-frame sequence; **human review mandatory** |
+| SEC-01 | A person falls | pose estimation for 2 s, confirmed by Qwen-VL when available |
+| RAY-01 | Empty product slot for 60 s | zone compared with a "full shelf" reference image, confirmed by Qwen-VL when available |
+
+All thresholds are editable. Rules can also be written in plain French ("Créer par consigne"):
+the model proposes a JSON rule, the platform checks it can execute it, you confirm.
+
+## Architecture
+
+```
+ cameras (RTSP) / MP4 uploads
+          │
+ ┌────────▼──────────────────────────── Docker Compose (one machine) ─┐
+ │ backend (FastAPI)                                                  │
+ │   ingestion   OpenCV/FFmpeg, reconnection, latest-frame grabbing   │
+ │   vision      YOLO11 pose + ByteTrack, zones, posture              │
+ │   rules       JSON rules: counting, conditions, durations          │
+ │   AI gateway  OpenAI-compatible client, strict JSON answers ───────┼──► Qwen-VL on a
+ │   events      dedup, snapshot + H.264 extract, SQLite, WebSocket   │    serverless GPU (Modal)
+ │ frontend (React + Material UI, served by nginx)                    │
+ └────────────────────────────────────────────────────────────────────┘
+```
+
+The Compose stack runs on any machine that can reach the cameras (a PC in the store,
+a laptop, a server). Detection and tracking run there, on CPU or on a local GPU.
+Only the multimodal model needs a large GPU, and it is called on demand with a handful
+of frames, so it lives on Modal and costs nothing while idle. Cameras never have to be
+exposed to the internet.
+
+## Run it
+
+```bash
+cp .env.example .env            # optional
+docker compose up -d --build
+# open http://localhost:8080
+```
+
+With an NVIDIA GPU on the host (faster detection, more cameras):
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+```
+
+### Qwen-VL on Modal
+
+```bash
+pip install modal && modal setup
+modal secret create framesense-vlm VLM_API_KEY=<long-random-key>
+modal deploy gpu/qwen_vlm.py
+```
+
+Paste the printed URL followed by `/v1`, the model name `qwen-vl` and the key in the
+**Moteur IA** tab, then press "Tester la connexion". The first call starts the GPU and
+can take a few minutes; later calls take seconds. Without this step the four
+non-theft cases still work (SEC-01 and RAY-01 alert without AI confirmation); VOL-01
+stays inactive because it never alerts without the model.
+
+Any other OpenAI-compatible endpoint works the same way (Ollama: `http://host:11434/v1`).
+
+## Using the interface
+
+1. **Caméras** — add an RTSP address (with a connection test) or upload a recording.
+2. **Zones** — click on the image to draw each zone (queue, cashier position, shelf slot…).
+   For RAY-01, press "Capturer la référence" while the shelf is full.
+3. **Règles** — "Activer un cas d'usage", pick the zones and thresholds, check, confirm.
+4. **Tableau de bord** — live annotated video, counts per zone, alerts and AI analyses as they happen.
+5. **Alertes** — snapshot, video extract, measurements, AI explanation; confirm or reject each
+   alert. The table at the top gives precision per use case on the alerts you reviewed.
+
+## Development
+
+```bash
+cd backend && pip install -r requirements.txt && uvicorn app.main:app --reload
+cd frontend && npm install && npm run dev        # http://localhost:5173
+cd backend && pytest                              # rule engine and AI gateway tests
+```
+
+Settings are environment variables prefixed `FS_` (see `.env.example` and `backend/app/config.py`).
+
+## Known limits of this POC
+
+- No login yet (Keycloak is in the target architecture, not the POC). Keep it on a trusted network.
+- Fall detection is a posture heuristic; RAY-01 is a visual difference against a reference.
+  Both are meant to be measured on real footage, then tuned or replaced.
+- Recall cannot be measured from the alert list alone: the benchmark needs annotated videos.
+- SQLite and local files, one process: sized for 1–2 cameras, as in the POC plan.

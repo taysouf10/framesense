@@ -1,0 +1,24 @@
+# FrameSense POC: single-host deployment.
+#   docker compose up -d --build            -> http://localhost:8080
+# With an NVIDIA GPU on the host:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+services:
+  backend:
+    build: ./backend
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - framesense-data:/data
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "${FS_HTTP_PORT:-8080}:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  framesense-data:

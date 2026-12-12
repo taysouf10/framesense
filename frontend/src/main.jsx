@@ -1,0 +1,80 @@
+import React, { useCallback, useEffect, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import {
+  Alert as MuiAlert, AppBar, Badge, Box, Chip, Container, CssBaseline, Snackbar, Tab, Tabs,
+  ThemeProvider, Toolbar, Typography, createTheme,
+} from '@mui/material'
+import { api, useLive } from './api'
+import Dashboard from './pages/Dashboard'
+import Cameras from './pages/Cameras'
+import Rules from './pages/Rules'
+import Alerts from './pages/Alerts'
+import AISettings from './pages/AISettings'
+
+const theme = createTheme({
+  palette: { primary: { main: '#0f4c81' }, background: { default: '#f4f6f8' } },
+  shape: { borderRadius: 10 },
+  typography: { fontFamily: 'Inter, system-ui, "Segoe UI", Roboto, sans-serif', h6: { fontWeight: 600 } },
+})
+
+const TABS = ['Tableau de bord', 'Caméras', 'Règles', 'Alertes', 'Moteur IA']
+
+function App() {
+  const [tab, setTab] = useState(0)
+  const [cameras, setCameras] = useState([])
+  const [alerts, setAlerts] = useState([])
+  const [toast, setToast] = useState(null)
+
+  const loadCameras = useCallback(() => api.get('/cameras').then(setCameras).catch(() => {}), [])
+  const loadAlerts = useCallback(() => api.get('/alerts?limit=200').then(setAlerts).catch(() => {}), [])
+  useEffect(() => { loadCameras(); loadAlerts() }, [loadCameras, loadAlerts])
+
+  const live = useLive((m) => {
+    if (m.type === 'alert') {
+      setAlerts((a) => [m.alert, ...a])
+      setToast(m.alert)
+    } else {
+      setAlerts((a) => a.map((x) => (x.id === m.id ? { ...x, clip: m.clip } : x)))
+    }
+  })
+  const notify = useCallback((message, severity = 'success') => setToast({ title: message, severity, plain: true }), [])
+  const pending = alerts.filter((a) => a.status === 'new').length
+  const shared = { cameras, alerts, live, loadCameras, loadAlerts, setAlerts, notify, goTo: setTab }
+
+  return (
+    <ThemeProvider theme={theme}>
+      <CssBaseline />
+      <AppBar position="sticky" elevation={0}>
+        <Toolbar sx={{ gap: 3 }}>
+          <Typography variant="h6">FrameSense</Typography>
+          <Tabs value={tab} onChange={(_, v) => setTab(v)} textColor="inherit"
+            TabIndicatorProps={{ style: { background: '#fff' } }} sx={{ flexGrow: 1 }}>
+            {TABS.map((t, i) => (
+              <Tab key={t} label={i === 3 ? <Badge badgeContent={pending} color="error" max={99}>{t}&nbsp;&nbsp;</Badge> : t} />
+            ))}
+          </Tabs>
+          <Chip size="small" label={live.connected ? 'Temps réel connecté' : 'Hors ligne'}
+            color={live.connected ? 'success' : 'default'} />
+        </Toolbar>
+      </AppBar>
+      <Container maxWidth="xl" sx={{ py: 3 }}>
+        <Box hidden={tab !== 0}>{tab === 0 && <Dashboard {...shared} />}</Box>
+        {tab === 1 && <Cameras {...shared} />}
+        {tab === 2 && <Rules {...shared} />}
+        {tab === 3 && <Alerts {...shared} />}
+        {tab === 4 && <AISettings {...shared} />}
+      </Container>
+      <Snackbar open={!!toast} autoHideDuration={6000} onClose={() => setToast(null)}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}>
+        {toast ? (
+          <MuiAlert variant="filled" onClose={() => setToast(null)}
+            severity={toast.plain ? toast.severity : toast.severity === 'critical' ? 'error' : toast.severity}>
+            {toast.plain ? toast.title : `${toast.use_case} — ${toast.title}`}
+          </MuiAlert>
+        ) : undefined}
+      </Snackbar>
+    </ThemeProvider>
+  )
+}
+
+createRoot(document.getElementById('root')).render(<App />)

@@ -1,0 +1,41 @@
+"""Configuration, read from environment variables prefixed FS_ (or a .env file)."""
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="FS_", env_file=".env", extra="ignore")
+
+    data_dir: Path = Path("data")
+    yolo_model: str = "yolo11n-pose.pt"
+    device: str = "auto"            # auto | cpu | cuda | cuda:0
+    analysis_fps: float = 6.0       # frames analysed per second and per camera
+    detect_conf: float = 0.35
+    clip_seconds: float = 10.0      # length of the video extract saved with an alert
+    live_width: int = 960           # width of the annotated live view
+
+    # Multimodal AI (any OpenAI-compatible endpoint: vLLM on Modal, Ollama, ...)
+    vlm_base_url: str = ""          # e.g. https://<workspace>--framesense-qwen-serve.modal.run/v1
+    vlm_api_key: str = ""
+    vlm_model: str = "qwen-vl"
+    vlm_timeout_s: float = 240.0    # generous: a cold start on a serverless GPU takes minutes
+
+    @property
+    def videos_dir(self) -> Path:
+        return self.data_dir / "videos"
+
+    @property
+    def media_dir(self) -> Path:
+        return self.data_dir / "media"
+
+    @property
+    def refs_dir(self) -> Path:
+        return self.data_dir / "refs"
+
+    def ensure_dirs(self) -> None:
+        for d in (self.data_dir, self.videos_dir, self.media_dir, self.refs_dir):
+            d.mkdir(parents=True, exist_ok=True)
+
+
+settings = Settings()
