@@ -65,6 +65,7 @@ class CameraWorker(threading.Thread):
         self.refs: dict[str, np.ndarray] = {}
         self.diff_zones: set[str] = set()
         self.need_pose = False
+        self._ai_backoff_until = 0.0
         self.zone_diff: dict[str, float | None] = {}
         self._last_diff_t = float("-inf")
         self._last_stats = 0.0
@@ -276,28 +277,30 @@ class CameraWorker(threading.Thread):
             clip_frames=frames, clip_fps=fps, details=details, ai=ai)
         if not c.needs_vlm:
             fire(None)
-        elif ai_gateway.ai_configured():
+        elif ai_gateway.ai_configured() and time.monotonic() >= self._ai_backoff_until:
             images = self._vlm_images(d.vlm, c.subject)
             ai_pool.submit(self._vlm_job, c, images, fire)
         elif d.vlm.required:
             self.engine.vlm_result(c.rule.id, False, c.t)
-            self.status["detail"] = f"Règle « {c.rule.name} » en attente : moteur IA non configuré"
+            self.status["detail"] = f"Règle « {c.rule.name} » en attente : moteur IA indisponible"
         else:
             self.engine.vlm_result(c.rule.id, True, c.t)
-            fire({"skipped": True, "explanation": "Moteur IA non configuré : alerte non confirmée par l'IA"})
+            fire({"skipped": True, "explanation": "Moteur IA indisponible : alerte non confirmée par l'IA"})
 
     def _vlm_job(self, c: Candidate, images: list[np.ndarray], fire) -> None:
         v = c.rule.definition.vlm
         try:
             result = ai_gateway.analyze(v.prompt, images)
         except ai_gateway.AIError as e:
-            log.warning("AI analysis failed: %s", e)
+            log.warning("AI analysis failed (pausing AI requests for 30 s): %s", e)
+            self._ai_backoff_until = time.monotonic() + 30   # do not hammer an engine that is rejecting us
             self.engine.vlm_result(c.rule.id, not v.required, c.t)
             hub.publish({"type": "ai_check", "camera_id": self.cam_id, "rule": c.rule.name,
                          "use_case": c.rule.use_case, "error": str(e)})
             if not v.required:
                 fire({"error": str(e), "explanation": "Analyse IA en échec : alerte non confirmée par l'IA"})
             return
+        self.status["detail"] = ""
         positive = result["detected"] and result["confidence"] >= v.min_confidence
         self.engine.vlm_result(c.rule.id, positive, c.t)
         hub.publish({"type": "ai_check", "camera_id": self.cam_id, "rule": c.rule.name,

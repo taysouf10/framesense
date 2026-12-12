@@ -41,6 +41,10 @@ async def _idle_watcher() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     hub.loop = asyncio.get_running_loop()
+    from .ai_gateway import ai_config
+    cfg = ai_config()
+    log.info("AI engine: url=%s model=%s key=…%s (source: %s)", cfg["base_url"] or "-", cfg["model"],
+             cfg["key_hint"] or "none", cfg["key_source"] or "none")
     watcher = None
     if settings.idle_pause_min > 0:
         watcher = asyncio.create_task(_idle_watcher())   # start paused: analysis begins when someone connects

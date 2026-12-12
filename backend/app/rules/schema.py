@@ -32,7 +32,8 @@ class VlmStep(BaseModel):
     span_s: float = Field(default=0, ge=0, le=20)   # time window covered by the images
     min_confidence: float = Field(default=0.6, ge=0, le=1)
     required: bool = False     # True: never alert without a positive AI answer
-    recheck_s: float = Field(default=10, ge=1)  # wait before asking again after a negative answer
+    recheck_s: float = Field(default=10, ge=1)  # wait before asking again about the same person
+    min_interval_s: float = Field(default=3, ge=0)  # minimum time between two AI requests of this rule
 
 
 class RuleDef(BaseModel):

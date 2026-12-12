@@ -55,6 +55,7 @@ class _State:
     false_since: float | None = None
     last_fired: float = NEVER
     vlm_pending: bool = False
+    last_vlm: float = NEVER
     vlm_checked: dict[int | None, float] = field(default_factory=dict)
 
 
@@ -154,7 +155,7 @@ class RuleEngine:
                 continue
             subject = None
             if d.vlm:
-                if st.vlm_pending:
+                if st.vlm_pending or obs.t - st.last_vlm < d.vlm.min_interval_s:
                     continue
                 # ask about the person/scene checked least recently, at most every recheck_s
                 pool: list[int | None] = list(dict.fromkeys(subjects)) or [None]
@@ -163,6 +164,7 @@ class RuleEngine:
                 if obs.t - st.vlm_checked.get(subject, NEVER) < d.vlm.recheck_s:
                     continue
                 st.vlm_pending = True
+                st.last_vlm = obs.t
                 st.vlm_checked[subject] = obs.t
             else:
                 subject = subjects[0] if subjects else None

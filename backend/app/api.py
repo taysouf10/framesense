@@ -400,7 +400,8 @@ class AIConfigIn(BaseModel):
 def _ai_out() -> dict:
     cfg = ai_gateway.ai_config()
     return {"base_url": cfg["base_url"], "model": cfg["model"], "enabled": cfg["enabled"],
-            "has_api_key": bool(cfg.get("api_key")), "configured": ai_gateway.ai_configured()}
+            "has_api_key": bool(cfg.get("api_key")), "configured": ai_gateway.ai_configured(),
+            "key_hint": cfg["key_hint"], "key_source": cfg["key_source"], "env_only": settings.ai_env_only}
 
 
 @router.get("/ai/config")
@@ -410,6 +411,8 @@ def get_ai_config() -> dict:
 
 @router.put("/ai/config")
 def put_ai_config(body: AIConfigIn) -> dict:
+    if settings.ai_env_only:
+        raise HTTPException(409, "La configuration IA est fixée par les variables d'environnement du serveur.")
     stored: dict[str, Any] = get_setting("ai")
     stored.update(base_url=body.base_url.strip(), model=body.model.strip(), enabled=body.enabled)
     if body.api_key is not None:

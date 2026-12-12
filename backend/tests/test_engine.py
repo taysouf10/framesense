@@ -139,3 +139,16 @@ def test_unconfirmed_people_count_but_have_no_dwell_time():
     assert run(eng, [frame] * 10)[0][0] == 2.0
     eng = engine_for("CAI-03", max_wait_s=5)
     assert run(eng, [([PersonObs(-1, {"file"})], {})] * 60) == []
+
+
+def test_ai_requests_are_spaced_even_when_people_keep_changing():
+    eng = engine_for("VOL-01", min_presence_s=1)
+    asked = []
+    for i in range(0, 40):                       # a new track id every half second, as with unstable tracking
+        t = i * 0.5
+        persons = [PersonObs(100 + i // 3, {"rayon"}), PersonObs(200 + i // 3, {"rayon"})]
+        for c in eng.evaluate(Observation(t, persons)):
+            asked.append(t)
+            eng.vlm_result(1, False, t)
+    gaps = [b - a for a, b in zip(asked, asked[1:])]
+    assert asked and min(gaps) >= 3.0

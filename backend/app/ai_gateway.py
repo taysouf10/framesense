@@ -54,8 +54,12 @@ def ai_config() -> dict:
     """Environment defaults, overridden by what the user saved in the interface."""
     cfg = {"base_url": settings.vlm_base_url, "api_key": settings.vlm_api_key,
            "model": settings.vlm_model, "enabled": True}
-    cfg.update({k: v for k, v in get_setting("ai").items() if v not in (None, "")})
+    stored = {} if settings.ai_env_only else {k: v for k, v in get_setting("ai").items() if v not in (None, "")}
+    cfg.update(stored)
     cfg["base_url"] = (cfg["base_url"] or "").rstrip("/")
+    cfg["api_key"] = (cfg.get("api_key") or "").strip()
+    cfg["key_source"] = "interface" if stored.get("api_key") else ("env" if cfg["api_key"] else "")
+    cfg["key_hint"] = cfg["api_key"][-4:] if len(cfg["api_key"]) >= 12 else ""
     return cfg
 
 

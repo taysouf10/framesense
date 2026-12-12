@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     vlm_base_url: str = ""          # e.g. https://<workspace>--framesense-qwen-serve.modal.run/v1
     vlm_api_key: str = ""
     vlm_model: str = "qwen-vl"
+    ai_env_only: bool = False       # True: ignore AI settings saved in the interface, use only the FS_VLM_* variables
     vlm_timeout_s: float = 240.0    # generous: a cold start on a serverless GPU takes minutes
 
     @property

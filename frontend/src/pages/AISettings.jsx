@@ -46,11 +46,18 @@ export default function AISettings({ notify }) {
               helperText="Doit se terminer par /v1. Laissez vide pour désactiver l'analyse multimodale." />
             <TextField label="Modèle" value={cfg.model} onChange={(e) => setCfg({ ...cfg, model: e.target.value })} />
             <TextField label="Clé d'API" type="password" value={key} onChange={(e) => setKey(e.target.value)}
-              placeholder={cfg.has_api_key ? 'Clé enregistrée (laisser vide pour la conserver)' : 'Aucune clé enregistrée'} />
+              autoComplete="off" disabled={cfg.env_only}
+              placeholder={cfg.has_api_key ? 'Laisser vide pour conserver la clé actuelle' : 'Aucune clé enregistrée'}
+              helperText={cfg.has_api_key
+                ? `Clé utilisée : se termine par « ${cfg.key_hint} » (${cfg.key_source === 'interface' ? 'saisie dans cette page' : 'définie sur le serveur'})`
+                : 'Aucune clé utilisée'} />
+            {cfg.env_only && (
+              <MuiAlert severity="info">Ces réglages sont fixés par la configuration du serveur et ne peuvent pas être modifiés ici.</MuiAlert>
+            )}
             <FormControlLabel label="Analyse multimodale activée"
               control={<Switch checked={cfg.enabled} onChange={(e) => setCfg({ ...cfg, enabled: e.target.checked })} />} />
             <Stack direction="row" spacing={1}>
-              <Button variant="contained" onClick={save}>Enregistrer</Button>
+              <Button variant="contained" onClick={save} disabled={cfg.env_only}>Enregistrer</Button>
               <Button onClick={runTest} disabled={busy || !cfg.configured}>{busy ? 'Test en cours…' : 'Tester la connexion'}</Button>
             </Stack>
             {busy && <MuiAlert severity="info">Un GPU à la demande peut mettre une à trois minutes à démarrer lors du premier appel.</MuiAlert>}
