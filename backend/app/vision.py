@@ -69,8 +69,11 @@ class Detector:
 
     def __init__(self) -> None:
         from ultralytics import YOLO
+        from ultralytics import settings as yolo_settings
 
         with _load_lock:  # first use may download the weights
+            if yolo_settings.get("sync", True):
+                yolo_settings.update({"sync": False})   # no usage telemetry sent out
             self.model = YOLO(settings.yolo_model)
             self.pose = None
         self.device = resolve_device()

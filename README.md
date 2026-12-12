@@ -61,6 +61,12 @@ at `/data` and set `FS_PASSWORD`: the interface then asks for that password. Alw
 when the URL is public. A cloud host only sees cameras that are reachable from the internet,
 so this mode is mainly for uploaded recordings.
 
+For a demo instance that should cost nothing between demos, set `FS_IDLE_PAUSE_MIN=3`: all
+analysis stops three minutes after the last interface is closed and resumes when one is opened.
+A paused instance sends nothing out, so hosts that sleep idle containers (Railway "serverless")
+can put it to sleep; the first page load after a sleep takes a few seconds. Leave it at `0`
+for a real deployment that must watch cameras around the clock.
+
 ### Qwen-VL on Modal
 
 ```bash

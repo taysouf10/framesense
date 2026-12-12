@@ -1,11 +1,24 @@
 import { useEffect, useRef, useState } from 'react'
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
 async function request(method, path, body, isForm = false) {
-  const res = await fetch('/api' + path, {
+  const send = () => fetch('/api' + path, {
     method,
     headers: body && !isForm ? { 'Content-Type': 'application/json' } : undefined,
     body: body ? (isForm ? body : JSON.stringify(body)) : undefined,
   })
+  // A sleeping or restarting server answers 502/503 for a few seconds: wait and try again.
+  let res
+  for (let attempt = 0; ; attempt += 1) {
+    res = await send().catch(() => null)
+    if (res && ![502, 503, 504].includes(res.status)) break
+    if (attempt >= 6) {
+      if (!res) throw new Error('Serveur injoignable. Vérifiez la connexion puis réessayez.')
+      throw new Error('Le serveur redémarre. Réessayez dans quelques secondes.')
+    }
+    await sleep(2500)
+  }
   const data = await res.json().catch(() => null)
   if (!res.ok) {
     const d = data?.detail
@@ -53,7 +66,7 @@ export function useLive(onEvent) {
   handler.current = onEvent
 
   useEffect(() => {
-    let ws, timer, ping, closed = false
+    let ws, timer, ping, hideTimer, closed = false, parked = false
     const resync = () => {
       api.get('/status').then((s) => setStats(s.cameras)).catch(() => {})
       handler.current?.({ type: 'resync' })
@@ -75,20 +88,27 @@ export function useLive(onEvent) {
       ws.onclose = () => {
         setConnected(false)
         clearInterval(ping)
-        if (!closed) timer = setTimeout(connect, 2000)
+        if (!closed && !parked) timer = setTimeout(connect, 2000)
       }
     }
     connect()
     // Phones suspend background tabs and may silently drop the connection: catch up when shown again.
+    // A tab left in the background releases its connection after 3 minutes, so a forgotten tab
+    // does not keep a demo server (and its analysis) running.
     const onVisible = () => {
-      if (document.visibilityState !== 'visible') return
-      if (ws && ws.readyState > 1) { clearTimeout(timer); connect() } else resync()
+      if (document.visibilityState !== 'visible') {
+        clearTimeout(hideTimer)
+        hideTimer = setTimeout(() => { parked = true; ws?.close() }, 180000)
+        return
+      }
+      clearTimeout(hideTimer)
+      if (parked || (ws && ws.readyState > 1)) { parked = false; clearTimeout(timer); connect() } else resync()
     }
     document.addEventListener('visibilitychange', onVisible)
     window.addEventListener('pageshow', onVisible)
     const safety = setInterval(() => document.visibilityState === 'visible' && resync(), 30000)
     return () => {
-      closed = true; clearTimeout(timer); clearInterval(ping); clearInterval(safety)
+      closed = true; clearTimeout(timer); clearTimeout(hideTimer); clearInterval(ping); clearInterval(safety)
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('pageshow', onVisible)
       ws?.close()

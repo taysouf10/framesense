@@ -372,6 +372,17 @@ class PipelineManager:
         for cam_id in list(self.workers):
             self.stop(cam_id)
 
+    def resume(self) -> int:
+        """Start every enabled camera that is not already running. Returns how many were started."""
+        with session() as s:
+            cameras = s.exec(select(Camera).where(Camera.enabled == True)).all()  # noqa: E712
+        started = 0
+        for cam in cameras:
+            if cam.id not in self.workers:
+                self.start(cam)
+                started += 1
+        return started
+
     def get(self, camera_id: int) -> CameraWorker | None:
         return self.workers.get(camera_id)
 

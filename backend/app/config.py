@@ -17,6 +17,10 @@ class Settings(BaseSettings):
     clip_seconds: float = 10.0      # length of the video extract saved with an alert
     live_width: int = 960           # width of the annotated live view
 
+    # Demo mode: stop all analysis after this many minutes with no interface open, and resume when one
+    # opens. 0 = never pause (use 0 for a real deployment that must watch cameras around the clock).
+    idle_pause_min: float = 0
+
     # Access control: when set, the interface asks for this password (use it for any public deployment)
     password: str = ""
     # Folder holding the built web interface, served by the backend in single-container deployments

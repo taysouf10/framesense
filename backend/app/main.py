@@ -18,11 +18,37 @@ from .pipeline import manager
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 
+log = logging.getLogger("framesense")
+
+
+async def _idle_watcher() -> None:
+    """Demo mode: stop all analysis once no interface has been open for FS_IDLE_PAUSE_MIN minutes.
+
+    A paused instance uses no CPU, calls no AI model and sends nothing out, which also lets hosts
+    that sleep idle containers (Railway serverless) put it to sleep.
+    """
+    loop = asyncio.get_running_loop()
+    last_seen = loop.time()
+    while True:
+        await asyncio.sleep(15)
+        if hub.clients:
+            last_seen = loop.time()
+        elif manager.workers and loop.time() - last_seen > settings.idle_pause_min * 60:
+            log.info("no interface open for %s min: pausing analysis", settings.idle_pause_min)
+            await asyncio.to_thread(manager.stop_all)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     hub.loop = asyncio.get_running_loop()
-    manager.start_all()
+    watcher = None
+    if settings.idle_pause_min > 0:
+        watcher = asyncio.create_task(_idle_watcher())   # start paused: analysis begins when someone connects
+    else:
+        manager.start_all()
     yield
+    if watcher:
+        watcher.cancel()
     manager.stop_all()
 
 
@@ -37,6 +63,10 @@ app.mount("/media", StaticFiles(directory=settings.media_dir), name="media")
 @app.websocket("/ws")
 async def websocket(ws: WebSocket) -> None:
     await hub.connect(ws)
+    if settings.idle_pause_min > 0:      # someone is watching: make sure analysis is running
+        started = await asyncio.to_thread(manager.resume)
+        if started:
+            log.info("interface connected: resumed %s camera(s)", started)
     try:
         while True:
             await ws.receive_text()   # keep-alive pings from the client
