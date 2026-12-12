@@ -4,7 +4,7 @@ import {
   Alert as MuiAlert, AppBar, Badge, Box, Button, Card, CardContent, Chip, Container, CssBaseline, Snackbar,
   Stack, Tab, Tabs, TextField, ThemeProvider, Toolbar, Typography, createTheme,
 } from '@mui/material'
-import { api, useLive } from './api'
+import { api, isVideo, useLive } from './api'
 import Dashboard from './pages/Dashboard'
 import Cameras from './pages/Cameras'
 import Rules from './pages/Rules'
@@ -67,6 +67,30 @@ function App() {
   useEffect(() => { loadCameras(); loadAlerts() }, [loadCameras, loadAlerts])
 
   const [rulesVersion, setRulesVersion] = useState(0)
+  const [droppedFile, setDroppedFile] = useState(null)
+  const [dragging, setDragging] = useState(false)
+
+  // Drop a video anywhere on the page: opens the "add source" dialog with the file ready to send.
+  useEffect(() => {
+    let depth = 0
+    const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files')
+    const enter = (e) => { if (hasFiles(e)) { depth += 1; setDragging(true) } }
+    const leave = (e) => { if (hasFiles(e)) { depth = Math.max(depth - 1, 0); if (!depth) setDragging(false) } }
+    const over = (e) => { if (hasFiles(e)) e.preventDefault() }   // also stops the browser from opening the file
+    const drop = (e) => {
+      if (!hasFiles(e)) return
+      e.preventDefault(); depth = 0; setDragging(false)
+      const file = e.dataTransfer.files?.[0]
+      if (!isVideo(file)) return notify("Ce fichier n'est pas une vidéo (mp4, mov, avi, mkv, webm).", 'error')
+      setDroppedFile(file); setTab(1)
+    }
+    window.addEventListener('dragenter', enter); window.addEventListener('dragleave', leave)
+    window.addEventListener('dragover', over); window.addEventListener('drop', drop)
+    return () => {
+      window.removeEventListener('dragenter', enter); window.removeEventListener('dragleave', leave)
+      window.removeEventListener('dragover', over); window.removeEventListener('drop', drop)
+    }
+  }, [])  // eslint-disable-line react-hooks/exhaustive-deps
   const live = useLive((m) => {
     if (m.type === 'alert') {
       setAlerts((a) => (a.some((x) => x.id === m.alert.id) ? a : [m.alert, ...a]))
@@ -105,11 +129,19 @@ function App() {
       </AppBar>
       <Container maxWidth="xl" sx={{ py: { xs: 2, md: 3 } }}>
         <Box hidden={tab !== 0}>{tab === 0 && <Dashboard {...shared} />}</Box>
-        {tab === 1 && <Cameras {...shared} />}
+        {tab === 1 && <Cameras {...shared} droppedFile={droppedFile} clearDropped={() => setDroppedFile(null)} />}
         {tab === 2 && <Rules {...shared} />}
         {tab === 3 && <Alerts {...shared} />}
         {tab === 4 && <AISettings {...shared} />}
       </Container>
+      {dragging && (
+        <Box sx={{
+          position: 'fixed', inset: 0, zIndex: 2000, pointerEvents: 'none', display: 'flex', alignItems: 'center',
+          justifyContent: 'center', bgcolor: 'rgba(15, 76, 129, 0.82)', border: '4px dashed #fff',
+        }}>
+          <Typography variant="h5" color="#fff" textAlign="center" px={2}>Déposez la vidéo pour l'ajouter comme source</Typography>
+        </Box>
+      )}
       <Snackbar open={!!toast} autoHideDuration={6000} onClose={() => setToast(null)}
         anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}>
         {toast ? (

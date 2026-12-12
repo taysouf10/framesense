@@ -1,15 +1,19 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import {
   Alert as MuiAlert, Box, Button, Card, CardActions, CardContent, Chip, Dialog, DialogActions, DialogContent,
-  DialogTitle, FormControlLabel, Grid2 as Grid, IconButton, MenuItem, Stack, Switch, Tab, Tabs, TextField,
+  DialogTitle, FormControlLabel, Grid2 as Grid, IconButton, LinearProgress, MenuItem, Stack, Switch, Tab, Tabs,
+  TextField,
   Tooltip, Typography, useMediaQuery,
 } from '@mui/material'
 import DeleteIcon from '@mui/icons-material/DeleteOutline'
-import { api, STATE_COLOR, STATE_LABEL } from '../api'
+import UploadIcon from '@mui/icons-material/CloudUploadOutlined'
+import { api, isVideo, STATE_COLOR, STATE_LABEL } from '../api'
 
 const COLORS = ['#ffaa00', '#00b8d9', '#36b37e', '#ff5630', '#6554c0', '#ff8b00']
 
-function AddDialog({ open, onClose, onDone, notify, reload }) {
+const fmtSize = (bytes) => (bytes > 1e9 ? `${(bytes / 1e9).toFixed(1)} Go` : `${Math.max(bytes / 1e6, 0.1).toFixed(1)} Mo`)
+
+function AddDialog({ open, onClose, onDone, notify, reload, droppedFile }) {
   const [mode, setMode] = useState(0)
   const [name, setName] = useState('')
   const [url, setUrl] = useState('')
@@ -17,6 +21,15 @@ function AddDialog({ open, onClose, onDone, notify, reload }) {
   const [probe, setProbe] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [progress, setProgress] = useState(null)
+
+  const pick = (f) => {
+    if (!f) return
+    if (!isVideo(f)) return setError("Ce fichier n'est pas une vidéo (mp4, mov, avi, mkv, webm).")
+    setError(''); setMode(1); setFile(f)
+    setName((n) => n || f.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').slice(0, 60))
+  }
+  useEffect(() => { if (droppedFile) pick(droppedFile) }, [droppedFile])  // eslint-disable-line react-hooks/exhaustive-deps
 
   const run = async (fn) => {
     setBusy(true); setError('')
@@ -29,7 +42,8 @@ function AddDialog({ open, onClose, onDone, notify, reload }) {
     else {
       const form = new FormData()
       form.append('name', name); form.append('file', file)
-      await api.upload('/cameras/upload', form)
+      setProgress(0)
+      try { await api.upload('/cameras/upload', form, setProgress) } finally { setProgress(null) }
     }
     notify('Source vidéo ajoutée, analyse démarrée')
     setName(''); setUrl(''); setFile(null); setProbe(null)
@@ -37,7 +51,7 @@ function AddDialog({ open, onClose, onDone, notify, reload }) {
   })
 
   return (
-    <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
+    <Dialog open={open} onClose={busy ? undefined : onClose} fullWidth maxWidth="sm">
       <DialogTitle>Ajouter une source vidéo</DialogTitle>
       <DialogContent>
         <Tabs value={mode} onChange={(_, v) => setMode(v)} sx={{ mb: 2 }}>
@@ -60,10 +74,35 @@ function AddDialog({ open, onClose, onDone, notify, reload }) {
               </Box>
             </>
           ) : (
-            <Button variant="outlined" component="label">
-              {file ? file.name : 'Choisir un fichier (mp4, mov, avi, mkv)'}
-              <input hidden type="file" accept="video/*" onChange={(e) => setFile(e.target.files[0])} />
-            </Button>
+            <Box component="label" sx={{
+              display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0.5, p: 3, textAlign: 'center',
+              border: '2px dashed', borderColor: file ? 'primary.main' : 'divider', borderRadius: 2, cursor: 'pointer',
+              transition: 'border-color .15s', position: 'relative',
+              '&:hover': { borderColor: 'primary.main' }, '&:focus-within': { borderColor: 'primary.main' },
+            }}>
+              <UploadIcon color={file ? 'primary' : 'action'} sx={{ fontSize: 40 }} />
+              {file ? (
+                <>
+                  <Typography fontWeight={600} sx={{ wordBreak: 'break-all' }}>{file.name}</Typography>
+                  <Typography variant="body2" color="text.secondary">{fmtSize(file.size)} · cliquez ou déposez pour remplacer</Typography>
+                </>
+              ) : (
+                <>
+                  <Typography fontWeight={600}>Glissez-déposez une vidéo ici</Typography>
+                  <Typography variant="body2" color="text.secondary">ou cliquez pour choisir un fichier (mp4, mov, avi, mkv, webm)</Typography>
+                </>
+              )}
+              <input type="file" accept="video/*,.mkv,.avi" onChange={(e) => { pick(e.target.files[0]); e.target.value = '' }}
+                style={{ position: 'absolute', width: 1, height: 1, opacity: 0 }} />
+            </Box>
+          )}
+          {progress !== null && (
+            <Box>
+              <LinearProgress variant={progress < 1 ? 'determinate' : 'indeterminate'} value={progress * 100} />
+              <Typography variant="caption" color="text.secondary">
+                {progress < 1 ? `Envoi : ${Math.round(progress * 100)} %` : 'Vidéo reçue, vérification en cours…'}
+              </Typography>
+            </Box>
           )}
           {error && <MuiAlert severity="error">{error}</MuiAlert>}
         </Stack>
@@ -187,8 +226,10 @@ function ZoneEditor({ camera, onClose, onSaved, notify }) {
   )
 }
 
-export default function Cameras({ cameras, live, loadCameras, notify }) {
+export default function Cameras({ cameras, live, loadCameras, notify, droppedFile, clearDropped }) {
   const [adding, setAdding] = useState(false)
+  useEffect(() => { if (droppedFile) setAdding(true) }, [droppedFile])
+  const closeAdd = () => { setAdding(false); clearDropped?.() }
   const [editing, setEditing] = useState(null)
 
   const patch = async (cam, body) => {
@@ -205,7 +246,9 @@ export default function Cameras({ cameras, live, loadCameras, notify }) {
         <Typography variant="h6" sx={{ flexGrow: 1 }}>Sources vidéo</Typography>
         <Button variant="contained" onClick={() => setAdding(true)}>Ajouter une source</Button>
       </Stack>
-      {cameras.length === 0 && <MuiAlert severity="info">Aucune source vidéo pour l'instant.</MuiAlert>}
+      {cameras.length === 0 && (
+        <MuiAlert severity="info">Aucune source vidéo pour l'instant. Glissez-déposez une vidéo n'importe où sur la page pour commencer.</MuiAlert>
+      )}
       <Grid container spacing={2}>
         {cameras.map((cam) => {
           const stat = live.stats[cam.id]
@@ -240,8 +283,8 @@ export default function Cameras({ cameras, live, loadCameras, notify }) {
           )
         })}
       </Grid>
-      <AddDialog open={adding} onClose={() => setAdding(false)} notify={notify} reload={loadCameras}
-        onDone={() => { setAdding(false); loadCameras() }} />
+      <AddDialog open={adding} onClose={closeAdd} notify={notify} reload={loadCameras} droppedFile={droppedFile}
+        onDone={() => { closeAdd(); loadCameras() }} />
       {editing && (
         <ZoneEditor camera={cameras.find((c) => c.id === editing.id) || editing} notify={notify}
           onClose={() => setEditing(null)} onSaved={loadCameras} />

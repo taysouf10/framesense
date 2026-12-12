@@ -24,7 +24,20 @@ export const api = {
   put: (p, b) => request('PUT', p, b),
   patch: (p, b) => request('PATCH', p, b),
   del: (p) => request('DELETE', p),
-  upload: (p, form) => request('POST', p, form, true),
+  /** Multipart upload with progress (0..1) reported through onProgress. */
+  upload: (p, form, onProgress) => new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', '/api' + p)
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded / e.total)
+    xhr.onload = () => {
+      let data = null
+      try { data = JSON.parse(xhr.responseText) } catch { /* not JSON */ }
+      if (xhr.status >= 200 && xhr.status < 300) return resolve(data)
+      reject(new Error(typeof data?.detail === 'string' ? data.detail : `Erreur ${xhr.status}`))
+    }
+    xhr.onerror = () => reject(new Error("Connexion interrompue pendant l'envoi"))
+    xhr.send(form)
+  }),
 }
 
 /**
@@ -84,6 +97,9 @@ export function useLive(onEvent) {
 
   return { stats, checks, connected }
 }
+
+export const VIDEO_EXT = ['mp4', 'mov', 'avi', 'mkv', 'webm']
+export const isVideo = (f) => !!f && (f.type.startsWith('video/') || VIDEO_EXT.includes(f.name.split('.').pop().toLowerCase()))
 
 export const SEVERITY = { info: 'info', warning: 'warning', critical: 'error' }
 export const STATE_LABEL = {
