@@ -7,19 +7,19 @@ import DeleteIcon from '@mui/icons-material/DeleteOutline'
 import { api } from '../api'
 
 const METRIC = {
-  count: 'personnes', max_dwell_s: 'présence max. (s)', fallen_count: 'personnes à terre', zone_diff: 'changement visuel',
+  count: 'people', max_dwell_s: 'longest presence (s)', fallen_count: 'people on the floor', zone_diff: 'visual change',
 }
 const PARAM_LABEL = {
-  duration_s: 'Durée continue (s)', max_people: 'Nombre maximal de clients', max_wait_s: "Attente maximale (s)",
-  min_presence_s: 'Présence minimale avant analyse (s)', min_change: 'Part de la zone modifiée (0 à 1)',
+  duration_s: 'Continuous duration (s)', max_people: 'Maximum number of customers', max_wait_s: 'Maximum wait (s)',
+  min_presence_s: 'Minimum presence before analysis (s)', min_change: 'Share of the zone that changed (0 to 1)',
 }
 
-/** Plain-French reading of a rule definition. */
+/** Plain-language reading of a rule definition. */
 export function describe(d) {
-  const conds = d.conditions.map((c) => `${METRIC[c.metric]}${c.zone ? ` dans « ${c.zone} »` : ''} ${c.op} ${c.value}`)
-  let text = conds.join(' ET ')
-  if (d.duration_s) text += ` pendant ${d.duration_s} s`
-  if (d.vlm) text += d.vlm.required ? ' → confirmation IA obligatoire' : ' → confirmation IA si disponible'
+  const conds = d.conditions.map((c) => `${METRIC[c.metric]}${c.zone ? ` in "${c.zone}"` : ''} ${c.op} ${c.value}`)
+  let text = conds.join(' AND ')
+  if (d.duration_s) text += ` for ${d.duration_s} s`
+  if (d.vlm) text += d.vlm.required ? ' → AI confirmation required' : ' → AI confirmation when available'
   return text
 }
 
@@ -30,13 +30,13 @@ function Proposal({ proposal }) {
     <Stack spacing={1}>
       <Typography fontWeight={600}>{proposal.name}</Typography>
       <Typography variant="body2">{describe(proposal.definition)}</Typography>
-      <Typography variant="body2" color="text.secondary">Message d'alerte : {proposal.definition.message || '—'}</Typography>
-      {proposal.definition.requires_review && <Chip size="small" color="warning" label="Vérification humaine obligatoire" sx={{ alignSelf: 'start' }} />}
+      <Typography variant="body2" color="text.secondary">Alert text: {proposal.definition.message || '—'}</Typography>
+      {proposal.definition.requires_review && <Chip size="small" color="warning" label="Human review mandatory" sx={{ alignSelf: 'start' }} />}
       {v.errors.map((e) => <MuiAlert key={e} severity="error">{e}</MuiAlert>)}
       {v.warnings.map((w) => <MuiAlert key={w} severity="warning">{w}</MuiAlert>)}
-      {v.valid && !v.warnings.length && <MuiAlert severity="success">Règle exécutable sur cette caméra.</MuiAlert>}
+      {v.valid && !v.warnings.length && <MuiAlert severity="success">This rule can run on this camera.</MuiAlert>}
       <Box component="details">
-        <summary>Voir le JSON de la règle</summary>
+        <summary>Show the rule as JSON</summary>
         <Box component="pre" sx={{ fontSize: 12, bgcolor: '#f4f6f8', p: 1, overflow: 'auto', maxHeight: 220 }}>
           {JSON.stringify(proposal.definition, null, 2)}
         </Box>
@@ -74,28 +74,28 @@ function RuleDialog({ mode, cameras, presets, onClose, onDone, notify }) {
       name: proposal.name, camera_id: cameraId, use_case: proposal.use_case,
       definition: proposal.definition, source_prompt: mode === 'prompt' ? prompt : null,
     })
-    notify('Règle activée'); onDone()
+    notify('Rule activated'); onDone()
   })
   const ready = mode === 'preset' ? preset.zones.every((z) => zones[z.role]) : prompt.trim().length >= 5
 
   return (
     <Dialog open onClose={onClose} fullWidth maxWidth="sm">
-      <DialogTitle>{mode === 'preset' ? "Activer un cas d'usage" : 'Créer une règle par consigne'}</DialogTitle>
+      <DialogTitle>{mode === 'preset' ? 'Activate a use case' : 'Create a rule from an instruction'}</DialogTitle>
       <DialogContent>
         <Stack spacing={2} mt={1}>
-          <TextField select label="Caméra" value={cameraId} onChange={(e) => setCameraId(e.target.value)}>
+          <TextField select label="Camera" value={cameraId} onChange={(e) => setCameraId(e.target.value)}>
             {cameras.map((c) => <MenuItem key={c.id} value={c.id}>{c.name}</MenuItem>)}
           </TextField>
           {mode === 'preset' ? (
             <>
-              <TextField select label="Cas d'usage" value={useCase} onChange={(e) => setUseCase(e.target.value)}
+              <TextField select label="Use case" value={useCase} onChange={(e) => setUseCase(e.target.value)}
                 helperText={preset.description}>
                 {Object.entries(presets).map(([k, p]) => <MenuItem key={k} value={k}>{k} — {p.name}</MenuItem>)}
               </TextField>
               {preset.zones.map((z) => (
                 <TextField key={z.role} select label={z.label} value={zones[z.role] || ''}
                   onChange={(e) => { setZones({ ...zones, [z.role]: e.target.value }); setProposal(null) }}
-                  helperText={camera?.zones.length ? '' : "Cette caméra n'a pas encore de zone : dessinez-les dans l'onglet Caméras."}>
+                  helperText={camera?.zones.length ? '' : "This camera has no zone yet: draw them in the Cameras tab."}>
                   {(camera?.zones || []).map((cz) => <MenuItem key={cz.name} value={cz.name}>{cz.name}</MenuItem>)}
                 </TextField>
               ))}
@@ -105,23 +105,23 @@ function RuleDialog({ mode, cameras, presets, onClose, onDone, notify }) {
               ))}
             </>
           ) : (
-            <TextField multiline minRows={3} label="Consigne" value={prompt}
+            <TextField multiline minRows={3} label="Instruction" value={prompt}
               onChange={(e) => { setPrompt(e.target.value); setProposal(null) }}
-              placeholder="Préviens-moi si plus de 4 personnes attendent dans la zone file_caisse_1 pendant plus de 30 secondes."
-              helperText={`Zones disponibles : ${camera?.zones.map((z) => z.name).join(', ') || 'aucune'}. Le moteur IA traduit la consigne en règle, que vous validez avant activation.`} />
+              placeholder="Alert me when more than 4 people wait in the zone queue_till_1 for more than 30 seconds."
+              helperText={`Available zones: ${camera?.zones.map((z) => z.name).join(', ') || 'none'}. The AI engine turns the instruction into a rule, which you check before activating it.`} />
           )}
           {error && <MuiAlert severity="error">{error}</MuiAlert>}
           <Proposal proposal={proposal} />
         </Stack>
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose}>Annuler</Button>
+        <Button onClick={onClose}>Cancel</Button>
         {!proposal ? (
           <Button variant="contained" onClick={preview} disabled={busy || !ready || !cameraId}>
-            {busy ? 'Analyse…' : mode === 'preset' ? 'Vérifier la règle' : 'Interpréter la consigne'}
+            {busy ? 'Checking…' : mode === 'preset' ? 'Check the rule' : 'Interpret the instruction'}
           </Button>
         ) : (
-          <Button variant="contained" onClick={activate} disabled={busy || !proposal.validation.valid}>Confirmer et activer</Button>
+          <Button variant="contained" onClick={activate} disabled={busy || !proposal.validation.valid}>Confirm and activate</Button>
         )}
       </DialogActions>
     </Dialog>
@@ -143,41 +143,41 @@ export default function Rules({ cameras, notify, rulesVersion }) {
     try { await api.patch(`/rules/${r.id}`, { enabled: !r.enabled }); load() } catch (e) { notify(e.message, 'error') }
   }
   const remove = async (r) => {
-    if (!window.confirm(`Supprimer la règle « ${r.name} » ?`)) return
+    if (!window.confirm(`Delete the rule "${r.name}"?`)) return
     try { await api.del(`/rules/${r.id}`); load() } catch (e) { notify(e.message, 'error') }
   }
 
   return (
     <Stack spacing={2}>
       <Stack direction="row" alignItems="center" spacing={1} flexWrap="wrap" useFlexGap>
-        <Typography variant="h6" sx={{ flexGrow: 1 }}>Règles métier</Typography>
-        <Button variant="outlined" disabled={!cameras.length || !presets} onClick={() => setDialog('prompt')}>Créer par consigne</Button>
-        <Button variant="contained" disabled={!cameras.length || !presets} onClick={() => setDialog('preset')}>Activer un cas d'usage</Button>
+        <Typography variant="h6" sx={{ flexGrow: 1 }}>Business rules</Typography>
+        <Button variant="outlined" disabled={!cameras.length || !presets} onClick={() => setDialog('prompt')}>Create from an instruction</Button>
+        <Button variant="contained" disabled={!cameras.length || !presets} onClick={() => setDialog('preset')}>Activate a use case</Button>
       </Stack>
-      {!cameras.length && <MuiAlert severity="info">Ajoutez d'abord une source vidéo et ses zones.</MuiAlert>}
+      {!cameras.length && <MuiAlert severity="info">Add a video source and its zones first.</MuiAlert>}
       <Card variant="outlined" sx={{ overflowX: 'auto' }}>
         <Table sx={{ minWidth: 640 }}>
           <TableHead>
             <TableRow>
-              <TableCell>Cas</TableCell><TableCell>Règle</TableCell><TableCell>Caméra</TableCell>
+              <TableCell>Case</TableCell><TableCell>Rule</TableCell><TableCell>Camera</TableCell>
               <TableCell>Conditions</TableCell><TableCell>Active</TableCell><TableCell />
             </TableRow>
           </TableHead>
           <TableBody>
             {rules.length === 0 && (
-              <TableRow><TableCell colSpan={6}><Typography color="text.secondary">Aucune règle. Activez un des six cas d'usage du POC ou décrivez une règle en langage naturel.</Typography></TableCell></TableRow>
+              <TableRow><TableCell colSpan={6}><Typography color="text.secondary">No rule yet. Activate one of the six POC use cases or describe a rule in plain language.</Typography></TableCell></TableRow>
             )}
             {rules.map((r) => (
               <TableRow key={r.id}>
                 <TableCell><Chip size="small" label={r.use_case} /></TableCell>
                 <TableCell>
                   {r.name}
-                  {r.definition.requires_review && <Chip size="small" color="warning" label="Vérif. humaine" sx={{ ml: 1 }} />}
+                  {r.definition.requires_review && <Chip size="small" color="warning" label="Human review" sx={{ ml: 1 }} />}
                 </TableCell>
                 <TableCell>{cameras.find((c) => c.id === r.camera_id)?.name || r.camera_id}</TableCell>
                 <TableCell><Typography variant="body2">{describe(r.definition)}</Typography></TableCell>
-                <TableCell><Switch checked={r.enabled} onChange={() => toggle(r)} inputProps={{ 'aria-label': `Activer ${r.name}` }} /></TableCell>
-                <TableCell><IconButton aria-label={`Supprimer ${r.name}`} onClick={() => remove(r)}><DeleteIcon /></IconButton></TableCell>
+                <TableCell><Switch checked={r.enabled} onChange={() => toggle(r)} inputProps={{ 'aria-label': `Enable ${r.name}` }} /></TableCell>
+                <TableCell><IconButton aria-label={`Delete ${r.name}`} onClick={() => remove(r)}><DeleteIcon /></IconButton></TableCell>
               </TableRow>
             ))}
           </TableBody>

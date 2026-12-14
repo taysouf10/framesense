@@ -17,7 +17,7 @@ const theme = createTheme({
   typography: { fontFamily: 'Inter, system-ui, "Segoe UI", Roboto, sans-serif', h6: { fontWeight: 600 } },
 })
 
-const TABS = ['Tableau de bord', 'Caméras', 'Règles', 'Alertes', 'Moteur IA']
+const TABS = ['Dashboard', 'Cameras', 'Rules', 'Alerts', 'AI engine']
 
 function Login({ onDone }) {
   const [password, setPassword] = useState('')
@@ -34,9 +34,9 @@ function Login({ onDone }) {
         <CardContent component="form" onSubmit={submit}>
           <Stack spacing={2}>
             <Typography variant="h6">FrameSense</Typography>
-            <TextField autoFocus type="password" label="Mot de passe" value={password}
+            <TextField autoFocus type="password" label="Password" value={password}
               onChange={(e) => setPassword(e.target.value)} error={!!error} helperText={error} />
-            <Button type="submit" variant="contained" disabled={busy || !password}>Se connecter</Button>
+            <Button type="submit" variant="contained" disabled={busy || !password}>Sign in</Button>
           </Stack>
         </CardContent>
       </Card>
@@ -81,7 +81,7 @@ function App() {
       if (!hasFiles(e)) return
       e.preventDefault(); depth = 0; setDragging(false)
       const file = e.dataTransfer.files?.[0]
-      if (!isVideo(file)) return notify("Ce fichier n'est pas une vidéo (mp4, mov, avi, mkv, webm).", 'error')
+      if (!isVideo(file)) return notify('This file is not a video (mp4, mov, avi, mkv, webm).', 'error')
       setDroppedFile(file); setTab(1)
     }
     window.addEventListener('dragenter', enter); window.addEventListener('dragleave', leave)
@@ -123,7 +123,7 @@ function App() {
               <Tab key={t} label={i === 3 ? <Badge badgeContent={pending} color="error" max={99}>{t}&nbsp;&nbsp;</Badge> : t} />
             ))}
           </Tabs>
-          <Chip size="small" label={live.connected ? 'Temps réel connecté' : 'Hors ligne'}
+          <Chip size="small" label={live.connected ? 'Live' : 'Offline'}
             color={live.connected ? 'success' : 'default'} />
         </Toolbar>
       </AppBar>
@@ -139,7 +139,7 @@ function App() {
           position: 'fixed', inset: 0, zIndex: 2000, pointerEvents: 'none', display: 'flex', alignItems: 'center',
           justifyContent: 'center', bgcolor: 'rgba(15, 76, 129, 0.82)', border: '4px dashed #fff',
         }}>
-          <Typography variant="h5" color="#fff" textAlign="center" px={2}>Déposez la vidéo pour l'ajouter comme source</Typography>
+          <Typography variant="h5" color="#fff" textAlign="center" px={2}>Drop the video to add it as a source</Typography>
         </Box>
       )}
       <Snackbar open={!!toast} autoHideDuration={6000} onClose={() => setToast(null)}

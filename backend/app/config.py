@@ -4,7 +4,7 @@ from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-APP_VERSION = "2"   # shown in the interface; see "Versions and rollback" in the README
+APP_VERSION = "3"   # shown in the interface; see "Versions and rollback" in the README
 
 
 class Settings(BaseSettings):

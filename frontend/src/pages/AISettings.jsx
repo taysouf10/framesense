@@ -22,7 +22,7 @@ export default function AISettings({ notify }) {
       setCfg(await api.put('/ai/config', {
         base_url: cfg.base_url, model: cfg.model, enabled: cfg.enabled, api_key: key || null,
       }))
-      setKey(''); notify('Configuration IA enregistrée')
+      setKey(''); notify('AI settings saved')
     } catch (e) { notify(e.message, 'error') }
   }
   const runTest = async () => {
@@ -32,38 +32,38 @@ export default function AISettings({ notify }) {
 
   return (
     <Stack spacing={2} maxWidth={760}>
-      <Typography variant="h6">Moteur IA multimodal</Typography>
+      <Typography variant="h6">Multimodal AI engine</Typography>
       <Card variant="outlined">
         <CardContent>
           <Stack spacing={2}>
             <Typography variant="body2" color="text.secondary">
-              FrameSense interroge un modèle de vision-langage (Qwen-VL) par une API compatible OpenAI. Le modèle peut
-              tourner sur un GPU à la demande (Modal), sur un serveur local (Ollama, vLLM) ou chez tout autre
-              fournisseur compatible. Seules de courtes séquences d'images sont envoyées, uniquement quand une règle le demande.
+              FrameSense asks a vision-language model (Qwen-VL) through an OpenAI-compatible API. The model can run
+              at a hosted provider (OpenRouter), on an on-demand GPU (Modal) or on a local server (Ollama, vLLM).
+              Only short sequences of images are sent, and only when a rule asks for it.
             </Typography>
-            <TextField label="Adresse de l'API" value={cfg.base_url} onChange={(e) => setCfg({ ...cfg, base_url: e.target.value })}
-              placeholder="https://votre-espace--framesense-qwen-serve.modal.run/v1" fullWidth
-              helperText="Doit se terminer par /v1. Laissez vide pour désactiver l'analyse multimodale." />
-            <TextField label="Modèle" value={cfg.model} onChange={(e) => setCfg({ ...cfg, model: e.target.value })} />
-            <TextField label="Clé d'API" type="password" value={key} onChange={(e) => setKey(e.target.value)}
+            <TextField label="API address" value={cfg.base_url} onChange={(e) => setCfg({ ...cfg, base_url: e.target.value })}
+              placeholder="https://openrouter.ai/api/v1" fullWidth disabled={cfg.env_only}
+              helperText="Must end with /v1. Leave empty to switch the AI analysis off." />
+            <TextField label="Model" value={cfg.model} disabled={cfg.env_only} onChange={(e) => setCfg({ ...cfg, model: e.target.value })} />
+            <TextField label="API key" type="password" value={key} onChange={(e) => setKey(e.target.value)}
               autoComplete="off" disabled={cfg.env_only}
-              placeholder={cfg.has_api_key ? 'Laisser vide pour conserver la clé actuelle' : 'Aucune clé enregistrée'}
+              placeholder={cfg.has_api_key ? 'Leave empty to keep the current key' : 'No key saved'}
               helperText={cfg.has_api_key
-                ? `Clé utilisée : se termine par « ${cfg.key_hint} » (${cfg.key_source === 'interface' ? 'saisie dans cette page' : 'définie sur le serveur'})`
-                : 'Aucune clé utilisée'} />
+                ? `Key in use: ends with "${cfg.key_hint}" (${cfg.key_source === 'interface' ? 'entered on this page' : 'set on the server'})`
+                : 'No key in use'} />
             {cfg.env_only && (
-              <MuiAlert severity="info">Ces réglages sont fixés par la configuration du serveur et ne peuvent pas être modifiés ici.</MuiAlert>
+              <MuiAlert severity="info">These settings are fixed by the server configuration and cannot be changed here.</MuiAlert>
             )}
-            <FormControlLabel label="Analyse multimodale activée"
+            <FormControlLabel label="AI analysis enabled" disabled={cfg.env_only}
               control={<Switch checked={cfg.enabled} onChange={(e) => setCfg({ ...cfg, enabled: e.target.checked })} />} />
             <Stack direction="row" spacing={1}>
-              <Button variant="contained" onClick={save} disabled={cfg.env_only}>Enregistrer</Button>
-              <Button onClick={runTest} disabled={busy || !cfg.configured}>{busy ? 'Test en cours…' : 'Tester la connexion'}</Button>
+              <Button variant="contained" onClick={save} disabled={cfg.env_only}>Save</Button>
+              <Button onClick={runTest} disabled={busy || !cfg.configured}>{busy ? 'Testing…' : 'Test the connection'}</Button>
             </Stack>
-            {busy && <MuiAlert severity="info">Un GPU à la demande peut mettre une à trois minutes à démarrer lors du premier appel.</MuiAlert>}
+            {busy && <MuiAlert severity="info">An on-demand GPU can take one to three minutes to start on the first call.</MuiAlert>}
             {test && (
               <MuiAlert severity={test.ok ? 'success' : 'error'}>
-                {test.ok ? `Modèle joignable (${test.model}) — réponse en ${test.latency_s} s` : test.detail}
+                {test.ok ? `Model reachable (${test.model}) — answered in ${test.latency_s} s` : test.detail}
               </MuiAlert>
             )}
           </Stack>
@@ -72,13 +72,13 @@ export default function AISettings({ notify }) {
       {info && (
         <Card variant="outlined">
           <CardContent>
-            <Typography fontWeight={600} gutterBottom>Vision par ordinateur</Typography>
+            <Typography fontWeight={600} gutterBottom>Computer vision</Typography>
             <Typography variant="body2">
-              Modèle {info.model} · exécution sur {info.device === 'cpu' ? 'processeur (CPU)' : `GPU (${info.device})`} ·
-              {' '}{info.analysis_fps} images analysées par seconde et par caméra.
+              Model {info.model} · running on {info.device === 'cpu' ? 'CPU' : `GPU (${info.device})`} ·
+              {' '}{info.analysis_fps} frames analysed per second and per camera.
             </Typography>
             <Typography variant="body2" color="text.secondary" mt={1}>
-              Version de l'application : {info.version || '1'}
+              Application version: {info.version || '1'}
             </Typography>
           </CardContent>
         </Card>

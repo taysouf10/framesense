@@ -5,7 +5,7 @@ import {
 } from '@mui/material'
 import { api, SEVERITY, fmtTime } from '../api'
 
-const STATUS = { new: 'À vérifier', confirmed: 'Confirmée', rejected: 'Fausse alerte' }
+const STATUS = { new: 'To review', confirmed: 'Confirmed', rejected: 'False alarm' }
 const STATUS_COLOR = { new: 'warning', confirmed: 'success', rejected: 'default' }
 
 function AlertCard({ alert, camera, onReview }) {
@@ -25,30 +25,30 @@ function AlertCard({ alert, camera, onReview }) {
         <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
           <Chip size="small" color={SEVERITY[alert.severity]} label={alert.use_case} />
           <Chip size="small" color={STATUS_COLOR[alert.status]} label={STATUS[alert.status]} />
-          {alert.requires_review && <Chip size="small" variant="outlined" color="warning" label="Vérification humaine obligatoire" />}
+          {alert.requires_review && <Chip size="small" variant="outlined" color="warning" label="Human review mandatory" />}
         </Stack>
         <Typography fontWeight={600} mt={1}>{alert.title}</Typography>
         <Typography variant="body2" color="text.secondary">
-          {fmtTime(alert.created_at)} · {camera?.name || `Caméra ${alert.camera_id}`}
+          {fmtTime(alert.created_at)} · {camera?.name || `Camera ${alert.camera_id}`}
         </Typography>
         {Object.keys(m).length > 0 && (
           <Typography variant="body2" mt={0.5}>
-            Mesures : {Object.entries(m).map(([k, v]) => `${k} = ${v}`).join(' · ')}
+            Measurements: {Object.entries(m).map(([k, v]) => `${k} = ${v}`).join(' · ')}
           </Typography>
         )}
         {alert.ai && (
           <MuiAlert severity={alert.ai.detected ? 'info' : 'warning'} sx={{ mt: 1 }} icon={false}>
-            <strong>IA{alert.ai.model ? ` (${alert.ai.model})` : ''} :</strong> {alert.ai.explanation}
-            {alert.ai.confidence != null && ` — confiance ${Math.round(alert.ai.confidence * 100)} %, ${alert.ai.latency_s} s`}
+            <strong>AI{alert.ai.model ? ` (${alert.ai.model})` : ''}:</strong> {alert.ai.explanation}
+            {alert.ai.confidence != null && ` — confidence ${Math.round(alert.ai.confidence * 100)}%, answered in ${alert.ai.latency_s} s`}
           </MuiAlert>
         )}
         <Stack direction="row" spacing={1} mt={1.5} flexWrap="wrap" useFlexGap>
           <Button size="small" disabled={!alert.clip} onClick={() => setShowClip((s) => !s)}>
-            {showClip ? "Voir l'image" : alert.clip ? "Voir l'extrait vidéo" : 'Extrait en préparation…'}
+            {showClip ? 'Show the image' : alert.clip ? 'Play the video extract' : 'Preparing the extract…'}
           </Button>
           <Box flexGrow={1} />
-          {alert.status !== 'confirmed' && <Button size="small" color="success" variant="outlined" onClick={() => onReview(alert, 'confirmed')}>Confirmer</Button>}
-          {alert.status !== 'rejected' && <Button size="small" color="inherit" variant="outlined" onClick={() => onReview(alert, 'rejected')}>Fausse alerte</Button>}
+          {alert.status !== 'confirmed' && <Button size="small" color="success" variant="outlined" onClick={() => onReview(alert, 'confirmed')}>Confirm</Button>}
+          {alert.status !== 'rejected' && <Button size="small" color="inherit" variant="outlined" onClick={() => onReview(alert, 'rejected')}>False alarm</Button>}
         </Stack>
       </CardContent>
     </Card>
@@ -72,19 +72,19 @@ export default function Alerts({ alerts, cameras, setAlerts, notify }) {
     const rows = alerts.filter((a) => a.use_case === c)
     const ok = rows.filter((a) => a.status === 'confirmed').length
     const ko = rows.filter((a) => a.status === 'rejected').length
-    return { c, total: rows.length, ok, ko, precision: ok + ko ? Math.round((100 * ok) / (ok + ko)) + ' %' : '—' }
+    return { c, total: rows.length, ok, ko, precision: ok + ko ? Math.round((100 * ok) / (ok + ko)) + '%' : '—' }
   })
 
   return (
     <Stack spacing={2}>
       <Stack direction="row" spacing={2} alignItems="center" flexWrap="wrap" useFlexGap>
-        <Typography variant="h6" sx={{ flexGrow: 1 }}>Alertes ({shown.length})</Typography>
-        <TextField select size="small" label="Statut" value={status} onChange={(e) => setStatus(e.target.value)} sx={{ minWidth: 160 }}>
-          <MenuItem value="all">Tous</MenuItem>
+        <Typography variant="h6" sx={{ flexGrow: 1 }}>Alerts ({shown.length})</Typography>
+        <TextField select size="small" label="Status" value={status} onChange={(e) => setStatus(e.target.value)} sx={{ minWidth: 160 }}>
+          <MenuItem value="all">All</MenuItem>
           {Object.entries(STATUS).map(([k, v]) => <MenuItem key={k} value={k}>{v}</MenuItem>)}
         </TextField>
-        <TextField select size="small" label="Cas d'usage" value={useCase} onChange={(e) => setUseCase(e.target.value)} sx={{ minWidth: 160 }}>
-          <MenuItem value="all">Tous</MenuItem>
+        <TextField select size="small" label="Use case" value={useCase} onChange={(e) => setUseCase(e.target.value)} sx={{ minWidth: 160 }}>
+          <MenuItem value="all">All</MenuItem>
           {cases.map((c) => <MenuItem key={c} value={c}>{c}</MenuItem>)}
         </TextField>
       </Stack>
@@ -93,9 +93,9 @@ export default function Alerts({ alerts, cameras, setAlerts, notify }) {
           <Table size="small" sx={{ minWidth: 560 }}>
             <TableHead>
               <TableRow>
-                <TableCell>Cas d'usage</TableCell><TableCell align="right">Alertes</TableCell>
-                <TableCell align="right">Confirmées</TableCell><TableCell align="right">Fausses alertes</TableCell>
-                <TableCell align="right">Précision (sur alertes vérifiées)</TableCell>
+                <TableCell>Use case</TableCell><TableCell align="right">Alerts</TableCell>
+                <TableCell align="right">Confirmed</TableCell><TableCell align="right">False alarms</TableCell>
+                <TableCell align="right">Precision (reviewed alerts only)</TableCell>
               </TableRow>
             </TableHead>
             <TableBody>
@@ -110,7 +110,7 @@ export default function Alerts({ alerts, cameras, setAlerts, notify }) {
           </Table>
         </Card>
       )}
-      {shown.length === 0 && <MuiAlert severity="info">Aucune alerte ne correspond.</MuiAlert>}
+      {shown.length === 0 && <MuiAlert severity="info">No alert matches.</MuiAlert>}
       <Grid container spacing={2}>
         {shown.slice(0, 60).map((a) => (
           <Grid key={a.id} size={{ xs: 12, md: 6, lg: 4 }}>

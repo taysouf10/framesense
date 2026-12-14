@@ -216,6 +216,6 @@ def annotate(frame: np.ndarray, people: list[Person], zones: list[dict], counts:
         x1, y1, x2, y2 = (int(v) for v in p.box)
         color = (0, 0, 255) if p.fallen else (80, 200, 80)
         cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
-        tag = (f"#{p.tid}" if p.tid >= 0 else "") + (" CHUTE ?" if p.fallen else "")
+        tag = (f"#{p.tid}" if p.tid >= 0 else "") + (" FALL?" if p.fallen else "")
         cv2.putText(out, tag, (x1, max(y1 - 6, 14)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2, cv2.LINE_AA)
     return out

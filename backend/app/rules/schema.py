@@ -9,10 +9,10 @@ Metric = Literal["count", "max_dwell_s", "fallen_count", "zone_diff"]
 Operator = Literal[">", ">=", "<", "<=", "==", "!="]
 
 METRICS_HELP = {
-    "count": "nombre de personnes dans la zone (ou dans l'image si aucune zone)",
-    "max_dwell_s": "durée de présence (secondes) de la personne présente depuis le plus longtemps dans la zone",
-    "fallen_count": "nombre de personnes dont la posture ressemble à une chute",
-    "zone_diff": "part (0 à 1) de la zone visuellement différente de son image de référence",
+    "count": "number of people in the zone (or in the whole image when no zone is given)",
+    "max_dwell_s": "time (seconds) spent in the zone by the person who has been there the longest",
+    "fallen_count": "number of people whose posture looks like a fall",
+    "zone_diff": "share (0 to 1) of the zone that looks different from its reference image",
 }
 
 
@@ -54,20 +54,20 @@ def validate_rule(definition: RuleDef, zones: list[dict], ai_configured: bool) -
     names = {z["name"] for z in zones}
     for c in definition.conditions:
         if c.zone and c.zone not in names:
-            errors.append(f"La zone « {c.zone} » n'existe pas sur cette caméra.")
+            errors.append(f"Zone \"{c.zone}\" does not exist on this camera.")
         if c.metric in ("max_dwell_s", "zone_diff") and not c.zone:
-            errors.append(f"La métrique « {c.metric} » nécessite une zone.")
+            errors.append(f"Metric \"{c.metric}\" needs a zone.")
         if c.metric == "zone_diff":
-            warnings.append(f"La zone « {c.zone} » doit avoir une image de référence (état normal).")
+            warnings.append(f"Zone \"{c.zone}\" needs a reference image (its normal state).")
     v = definition.vlm
     if v:
         if v.scope == "zone" and (not v.zone or v.zone not in names):
-            errors.append("L'analyse IA sur une zone nécessite une zone existante.")
+            errors.append("AI analysis of a zone needs an existing zone.")
         if v.scope == "person" and not any(c.metric in ("max_dwell_s", "fallen_count") for c in definition.conditions):
-            errors.append("L'analyse IA centrée sur une personne nécessite une condition max_dwell_s ou fallen_count.")
+            errors.append("AI analysis of a person needs a max_dwell_s or fallen_count condition.")
         if not ai_configured:
             (errors if v.required else warnings).append(
-                "Aucun moteur IA multimodal n'est configuré"
-                + (" : cette règle ne peut pas produire d'alerte." if v.required else " : alertes émises sans confirmation IA.")
+                "No multimodal AI engine is configured"
+                + (": this rule cannot raise alerts." if v.required else ": alerts are raised without AI confirmation.")
             )
     return {"valid": not errors, "errors": errors, "warnings": warnings}

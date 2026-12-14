@@ -17,8 +17,8 @@ from . import ai_gateway
 from .config import APP_VERSION, settings
 from .db import Alert, Camera, Rule, get_setting, session, set_setting, utcnow
 from .hub import hub
-from .pipeline import manager, probe_source, ref_path
-from .rules.presets import PRESETS, build_preset
+from .pipeline import make_preview, manager, preview_path, probe_source, ref_path
+from .rules.presets import PRESETS, build_preset, preset_name
 from .rules.schema import METRICS_HELP, RuleDef, validate_rule
 
 router = APIRouter(prefix="/api")
@@ -33,8 +33,20 @@ def _get(model, item_id: int):
     with session() as s:
         row = s.get(model, item_id)
     if not row:
-        raise HTTPException(404, "Introuvable")
+        raise HTTPException(404, "Not found")
     return row
+
+
+def _still_frame(cam: Camera):
+    """First frame of a recorded video (created on demand for videos uploaded before this existed)."""
+    if cam.kind != "file":
+        return None
+    import cv2
+
+    path = preview_path(cam.id)
+    if path.exists():
+        return cv2.imread(str(path))
+    return make_preview(cam.id, cam.source)
 
 
 def _camera_out(cam: Camera) -> dict:
@@ -87,14 +99,14 @@ def list_cameras() -> list[dict]:
 async def test_camera(body: dict) -> dict:
     source = str(body.get("source", ""))
     if not re.match(r"^(rtsp|rtsps|http|https)://", source):
-        raise HTTPException(400, "L'adresse doit commencer par rtsp://, rtsps://, http:// ou https://")
+        raise HTTPException(400, "The address must start with rtsp://, rtsps://, http:// or https://")
     return await asyncio.to_thread(probe_source, source)
 
 
 @router.post("/cameras")
 def create_camera(body: CameraIn) -> dict:
     if not re.match(r"^(rtsp|rtsps|http|https)://", body.source):
-        raise HTTPException(400, "L'adresse doit commencer par rtsp://, rtsps://, http:// ou https://")
+        raise HTTPException(400, "The address must start with rtsp://, rtsps://, http:// or https://")
     cam = Camera(name=body.name, kind="rtsp", source=body.source, enabled=body.enabled)
     with session() as s:
         s.add(cam)
@@ -110,19 +122,52 @@ def create_camera(body: CameraIn) -> dict:
 def upload_video(name: str = Form(...), file: UploadFile = File(...)) -> dict:
     ext = (file.filename or "").rsplit(".", 1)[-1].lower()
     if ext not in ("mp4", "mov", "avi", "mkv", "webm"):
-        raise HTTPException(400, "Format non pris en charge (mp4, mov, avi, mkv, webm)")
+        raise HTTPException(400, "Unsupported format (use mp4, mov, avi, mkv or webm)")
     path = settings.videos_dir / f"{int(time.time() * 1000)}.{ext}"
     with path.open("wb") as out:
         shutil.copyfileobj(file.file, out)
     if not probe_source(str(path))["ok"]:
         path.unlink(missing_ok=True)
-        raise HTTPException(400, "Vidéo illisible")
-    cam = Camera(name=name, kind="file", source=str(path))
+        raise HTTPException(400, "This video cannot be read")
+    # A recorded video waits for the user: zones and rules can be prepared on its first frame,
+    # and the analysis starts from the first second when they press Start. It plays once.
+    cam = Camera(name=name, kind="file", source=str(path), enabled=False, loop=False)
     with session() as s:
         s.add(cam)
         s.commit()
         s.refresh(cam)
+    make_preview(cam.id, cam.source)
+    _changed("cameras")
+    return _camera_out(cam)
+
+
+@router.post("/cameras/{cam_id}/start")
+def start_camera(cam_id: int) -> dict:
+    """Start the analysis, or start it again: a recorded video always begins at its first second."""
+    with session() as s:
+        cam = s.get(Camera, cam_id)
+        if not cam:
+            raise HTTPException(404, "Camera not found")
+        cam.enabled = True
+        s.add(cam)
+        s.commit()
+        s.refresh(cam)
     manager.start(cam)
+    _changed("cameras")
+    return _camera_out(cam)
+
+
+@router.post("/cameras/{cam_id}/stop")
+def stop_camera(cam_id: int) -> dict:
+    with session() as s:
+        cam = s.get(Camera, cam_id)
+        if not cam:
+            raise HTTPException(404, "Camera not found")
+        cam.enabled = False
+        s.add(cam)
+        s.commit()
+        s.refresh(cam)
+    manager.stop(cam_id)
     _changed("cameras")
     return _camera_out(cam)
 
@@ -132,7 +177,7 @@ def update_camera(cam_id: int, body: CameraPatch) -> dict:
     with session() as s:
         cam = s.get(Camera, cam_id)
         if not cam:
-            raise HTTPException(404, "Caméra introuvable")
+            raise HTTPException(404, "Camera not found")
         for key, value in body.model_dump(exclude_none=True).items():
             if key == "source" and cam.kind == "file":
                 continue
@@ -151,7 +196,7 @@ def delete_camera(cam_id: int) -> dict:
     with session() as s:
         cam = s.get(Camera, cam_id)
         if not cam:
-            raise HTTPException(404, "Caméra introuvable")
+            raise HTTPException(404, "Camera not found")
         for rule in s.exec(select(Rule).where(Rule.camera_id == cam_id)).all():
             s.delete(rule)
         s.delete(cam)
@@ -165,11 +210,11 @@ def delete_camera(cam_id: int) -> dict:
 def set_zones(cam_id: int, zones: list[Zone]) -> dict:
     names = [z.name for z in zones]
     if len(set(names)) != len(names):
-        raise HTTPException(400, "Deux zones portent le même nom")
+        raise HTTPException(400, "Two zones have the same name")
     with session() as s:
         cam = s.get(Camera, cam_id)
         if not cam:
-            raise HTTPException(404, "Caméra introuvable")
+            raise HTTPException(404, "Camera not found")
         cam.zones = [z.model_dump(mode="json") for z in zones]
         s.add(cam)
         s.commit()
@@ -184,8 +229,16 @@ def set_zones(cam_id: int, zones: list[Zone]) -> dict:
 @router.post("/cameras/{cam_id}/zones/{zone}/reference")
 def capture_reference(cam_id: int, zone: str) -> dict:
     worker = manager.get(cam_id)
-    if not worker or not worker.capture_reference(zone):
-        raise HTTPException(409, "La caméra doit être en cours d'analyse et la zone doit exister")
+    if not (worker and worker.capture_reference(zone)):
+        cam = _get(Camera, cam_id)
+        target = next((z for z in cam.zones or [] if z["name"] == zone), None)
+        frame = _still_frame(cam)
+        if target is None or frame is None:
+            raise HTTPException(409, "No image is available for this camera yet, or the zone does not exist")
+        import cv2
+
+        from .vision import zone_reference
+        cv2.imwrite(str(ref_path(cam_id, zone)), zone_reference(frame, target))
     _changed("cameras")
     return {"ok": True}
 
@@ -193,14 +246,18 @@ def capture_reference(cam_id: int, zone: str) -> dict:
 @router.get("/cameras/{cam_id}/snapshot.jpg")
 def snapshot(cam_id: int, raw: bool = False) -> Response:
     """Latest frame; raw=1 returns it without boxes and zones (used by the zone editor)."""
-    worker = manager.get(cam_id)
-    if not worker or worker.latest_jpeg is None:
-        raise HTTPException(404, "Aucune image disponible")
-    data = worker.latest_jpeg
-    if raw:
-        import cv2
+    import cv2
 
-        data = cv2.imencode(".jpg", worker.latest_frame, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()
+    worker = manager.get(cam_id)
+    if worker and worker.latest_jpeg is not None:
+        data = worker.latest_jpeg
+        if raw:
+            data = cv2.imencode(".jpg", worker.latest_frame, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()
+    else:   # analysis not started: first frame of the recorded video
+        frame = _still_frame(_get(Camera, cam_id))
+        if frame is None:
+            raise HTTPException(404, "No image available yet")
+        data = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()
     return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
@@ -259,21 +316,27 @@ def capabilities() -> dict:
 
 
 @router.get("/rules")
-def list_rules() -> list[Rule]:
+def list_rules() -> list[dict]:
     with session() as s:
-        return s.exec(select(Rule).order_by(Rule.id)).all()
+        rows = s.exec(select(Rule).order_by(Rule.id)).all()
+    out = []
+    for r in rows:
+        data = r.model_dump(mode="json")
+        data["name"] = preset_name(r.use_case, r.name)
+        out.append(data)
+    return out
 
 
 @router.post("/rules/from-preset")
 def preview_preset(body: PresetIn) -> dict:
     """Build (without saving) the rule of a POC use case for the chosen zones."""
     if body.use_case not in PRESETS:
-        raise HTTPException(404, "Cas d'usage inconnu")
+        raise HTTPException(404, "Unknown use case")
     cam = _get(Camera, body.camera_id)
     try:
         definition = build_preset(body.use_case, body.zones, body.params)
     except KeyError as e:
-        raise HTTPException(400, f"Zone manquante pour ce cas d'usage : {e}") from e
+        raise HTTPException(400, f"Missing zone for this use case: {e}") from e
     return {"name": PRESETS[body.use_case]["name"], "use_case": body.use_case,
             "definition": definition.model_dump(), "validation": _check(definition, cam)}
 
@@ -296,7 +359,7 @@ def create_rule(body: RuleIn) -> dict:
     cam = _get(Camera, body.camera_id)
     validation = _check(body.definition, cam)
     if not validation["valid"]:
-        raise HTTPException(422, {"message": "Règle non exécutable", **validation})
+        raise HTTPException(422, {"message": "This rule cannot run", **validation})
     rule = Rule(name=body.name, camera_id=body.camera_id, use_case=body.use_case, enabled=body.enabled,
                 definition=body.definition.model_dump(), source_prompt=body.source_prompt)
     with session() as s:
@@ -313,7 +376,7 @@ def update_rule(rule_id: int, body: RulePatch) -> Rule:
     with session() as s:
         rule = s.get(Rule, rule_id)
         if not rule:
-            raise HTTPException(404, "Règle introuvable")
+            raise HTTPException(404, "Rule not found")
         if body.name is not None:
             rule.name = body.name
         if body.enabled is not None:
@@ -321,7 +384,7 @@ def update_rule(rule_id: int, body: RulePatch) -> Rule:
         if body.definition is not None:
             validation = _check(body.definition, _get(Camera, rule.camera_id))
             if not validation["valid"]:
-                raise HTTPException(422, {"message": "Règle non exécutable", **validation})
+                raise HTTPException(422, {"message": "This rule cannot run", **validation})
             rule.definition = body.definition.model_dump()
         s.add(rule)
         s.commit()
@@ -336,7 +399,7 @@ def delete_rule(rule_id: int) -> dict:
     with session() as s:
         rule = s.get(Rule, rule_id)
         if not rule:
-            raise HTTPException(404, "Règle introuvable")
+            raise HTTPException(404, "Rule not found")
         cam_id = rule.camera_id
         s.delete(rule)
         s.commit()
@@ -380,7 +443,7 @@ def review_alert(alert_id: int, body: ReviewIn) -> Alert:
     with session() as s:
         alert = s.get(Alert, alert_id)
         if not alert:
-            raise HTTPException(404, "Alerte introuvable")
+            raise HTTPException(404, "Alert not found")
         alert.status, alert.review_note, alert.reviewed_at = body.status, body.note, utcnow()
         s.add(alert)
         s.commit()
@@ -413,7 +476,7 @@ def get_ai_config() -> dict:
 @router.put("/ai/config")
 def put_ai_config(body: AIConfigIn) -> dict:
     if settings.ai_env_only:
-        raise HTTPException(409, "La configuration IA est fixée par les variables d'environnement du serveur.")
+        raise HTTPException(409, "The AI settings are fixed by the server configuration.")
     stored: dict[str, Any] = get_setting("ai")
     stored.update(base_url=body.base_url.strip(), model=body.model.strip(), enabled=body.enabled)
     if body.api_key is not None:

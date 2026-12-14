@@ -18,7 +18,7 @@ from .config import settings
 from .db import Camera, Rule, session
 from .hub import hub
 from .rules.engine import ActiveRule, Candidate, Observation, PersonObs, RuleEngine
-from .rules.presets import apply_current_tuning
+from .rules.presets import apply_current_tuning, preset_name
 from .rules.schema import RuleDef, VlmStep
 from .vision import (Detector, Person, annotate, assign_zones, zone_difference,
                      zone_occluded, zone_rect, zone_reference)
@@ -32,6 +32,33 @@ def ref_path(camera_id: int, zone: str):
     return settings.refs_dir / f"{camera_id}_{re.sub(r'[^A-Za-z0-9_-]', '_', zone)}.png"
 
 
+def preview_path(camera_id: int):
+    return settings.refs_dir / f"preview_{camera_id}.jpg"
+
+
+def fit_frame(frame: np.ndarray) -> np.ndarray:
+    """Every frame is analysed at this size, so previews and references must use it too."""
+    h, w = frame.shape[:2]
+    if w > settings.live_width:
+        frame = cv2.resize(frame, (settings.live_width, int(h * settings.live_width / w)),
+                           interpolation=cv2.INTER_AREA)
+    return frame
+
+
+def make_preview(camera_id: int, source: str) -> np.ndarray | None:
+    """Save the first frame of a recorded video, so zones can be drawn before the analysis starts."""
+    cap = _open(source)
+    try:
+        ok, frame = cap.read() if cap.isOpened() else (False, None)
+    finally:
+        cap.release()
+    if not ok:
+        return None
+    frame = fit_frame(frame)
+    cv2.imwrite(str(preview_path(camera_id)), frame, [cv2.IMWRITE_JPEG_QUALITY, 88])
+    return frame
+
+
 def _open(source: str) -> cv2.VideoCapture:
     params = [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 10000, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 10000]
     return cv2.VideoCapture(source, cv2.CAP_FFMPEG, params)
@@ -43,7 +70,7 @@ def probe_source(source: str) -> dict:
     try:
         ok, frame = cap.read() if cap.isOpened() else (False, None)
         if not ok:
-            return {"ok": False, "detail": "Flux inaccessible ou aucun frame reçu"}
+            return {"ok": False, "detail": "Stream unreachable or no frame received"}
         return {"ok": True, "width": frame.shape[1], "height": frame.shape[0],
                 "fps": round(cap.get(cv2.CAP_PROP_FPS) or 0, 1)}
     finally:
@@ -86,7 +113,7 @@ class CameraWorker(threading.Thread):
         for r in rows:
             try:
                 definition = apply_current_tuning(r.use_case, RuleDef.model_validate(r.definition))
-                active.append(ActiveRule(r.id, r.name, r.use_case, definition))
+                active.append(ActiveRule(r.id, preset_name(r.use_case, r.name), r.use_case, definition))
             except Exception as e:
                 log.warning("rule %s ignored: %s", r.id, e)
         self.engine.set_rules(active)
@@ -122,14 +149,14 @@ class CameraWorker(threading.Thread):
             self.detector = Detector()
         except Exception as e:  # model missing, torch problem...
             log.exception("detector failed")
-            self._set_state("error", f"Modèle de vision indisponible : {e}")
+            self._set_state("error", f"Vision model unavailable: {e}")
             return
         backoff = 2.0
         while not self.stop_event.is_set():
             cap = _open(self.source)
             if not cap.isOpened():
                 cap.release()
-                self._set_state("reconnecting", "Source inaccessible, nouvelle tentative…")
+                self._set_state("reconnecting", "Source unreachable, trying again…")
                 self.stop_event.wait(backoff)
                 backoff = min(backoff * 2, 30)
                 continue
@@ -139,16 +166,17 @@ class CameraWorker(threading.Thread):
                 finished = self._run_file(cap) if self.kind == "file" else self._run_live(cap)
             except Exception as e:
                 log.exception("camera %s crashed", self.cam_id)
-                self._set_state("reconnecting", f"Erreur : {e}")
+                self._set_state("reconnecting", f"Error: {e}")
                 finished = False
                 self.stop_event.wait(2)
             finally:
                 cap.release()
             if finished:
-                self._set_state("finished", "Fin de la vidéo")
+                self._set_state("finished", "End of the video")
+                self._mark_finished()
                 return
             if not self.stop_event.is_set() and self.kind != "file":
-                self._set_state("reconnecting", "Flux interrompu, reconnexion…")
+                self._set_state("reconnecting", "Stream interrupted, reconnecting…")
         self._set_state("stopped", "")
 
     def _run_file(self, cap: cv2.VideoCapture) -> bool:
@@ -216,11 +244,8 @@ class CameraWorker(threading.Thread):
     # ------------------------------------------------------------ one frame
 
     def _process(self, frame: np.ndarray, t: float) -> None:
+        frame = fit_frame(frame)
         h, w = frame.shape[:2]
-        if w > settings.live_width:
-            frame = cv2.resize(frame, (settings.live_width, int(h * settings.live_width / w)),
-                               interpolation=cv2.INTER_AREA)
-            h, w = frame.shape[:2]
         zones = self.zones
         people = self.detector.detect(frame, with_pose=self.need_pose)
         assign_zones(people, zones, w, h)
@@ -284,10 +309,10 @@ class CameraWorker(threading.Thread):
             ai_pool.submit(self._vlm_job, c, images, fire)
         elif d.vlm.required:
             self.engine.vlm_result(c.rule.id, False, c.t)
-            self.status["detail"] = f"Règle « {c.rule.name} » en attente : moteur IA indisponible"
+            self.status["detail"] = f'Rule "{c.rule.name}" is waiting: AI engine unavailable'
         else:
-            self.engine.vlm_result(c.rule.id, True, c.t)
-            fire({"skipped": True, "explanation": "Moteur IA indisponible : alerte non confirmée par l'IA"})
+            self.engine.vlm_result(c.rule.id, True, c.t, c.subject)
+            fire({"skipped": True, "explanation": "AI engine unavailable: alert not confirmed by the AI"})
 
     def _vlm_job(self, c: Candidate, images: list[np.ndarray], fire) -> None:
         v = c.rule.definition.vlm
@@ -296,11 +321,11 @@ class CameraWorker(threading.Thread):
         except ai_gateway.AIError as e:
             log.warning("AI analysis failed (pausing AI requests for 30 s): %s", e)
             self._ai_backoff_until = time.monotonic() + 30   # do not hammer an engine that is rejecting us
-            self.engine.vlm_result(c.rule.id, not v.required, c.t)
+            self.engine.vlm_result(c.rule.id, not v.required, c.t, c.subject)
             hub.publish({"type": "ai_check", "camera_id": self.cam_id, "rule": c.rule.name,
                          "use_case": c.rule.use_case, "error": str(e)})
             if not v.required:
-                fire({"error": str(e), "explanation": "Analyse IA en échec : alerte non confirmée par l'IA"})
+                fire({"error": str(e), "explanation": "AI analysis failed: alert not confirmed by the AI"})
             return
         self.status["detail"] = ""
         positive = result["detected"] and result["confidence"] >= v.min_confidence
@@ -308,7 +333,7 @@ class CameraWorker(threading.Thread):
                  c.rule.use_case, self.cam_id, c.t, c.subject, "ALERT" if positive else "nothing",
                  result["detected"], result["confidence"], result["images"], result["latency_s"],
                  result["explanation"][:160])
-        self.engine.vlm_result(c.rule.id, positive, c.t)
+        self.engine.vlm_result(c.rule.id, positive, c.t, c.subject)
         hub.publish({"type": "ai_check", "camera_id": self.cam_id, "rule": c.rule.name,
                      "use_case": c.rule.use_case, "positive": positive, **result})
         if positive:
@@ -342,6 +367,16 @@ class CameraWorker(threading.Thread):
         if rect and rect[2] - rect[0] > 8 and rect[3] - rect[1] > 8:
             images = [img[rect[1]:rect[3], rect[0]:rect[2]] for img in images]
         return images
+
+    def _mark_finished(self) -> None:
+        """A video that played to its end is no longer 'on': it waits for the user to start it again."""
+        with session() as s:
+            cam = s.get(Camera, self.cam_id)
+            if cam and cam.enabled:
+                cam.enabled = False
+                s.add(cam)
+                s.commit()
+        hub.publish({"type": "changed", "scope": "cameras"})
 
     def _set_state(self, state: str, detail: str) -> None:
         self.status.update(state=state, detail=detail)

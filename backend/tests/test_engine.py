@@ -91,8 +91,8 @@ def test_vol01_negative_ai_answer_is_rechecked_then_positive_fires_once():
     assert eng.evaluate(obs(6)) == []                  # recheck_s = 3 not elapsed
     again = eng.evaluate(obs(10))
     assert len(again) == 1
-    eng.vlm_result(1, True, 10)
-    assert all(eng.evaluate(obs(t)) == [] for t in range(11, 60))   # cooldown 60 s
+    eng.vlm_result(1, True, 10, again[0].subject)
+    assert all(eng.evaluate(obs(t)) == [] for t in range(11, 200))  # an alerted person is not examined again
 
 
 def test_vol01_requires_ai_and_human_review():
@@ -187,8 +187,47 @@ def test_preset_rules_follow_the_running_version_without_touching_stored_data():
         "cooldown_s": 60, "severity": "critical", "requires_review": True, "message": "m"}
     before = repr(stored)
     live = apply_current_tuning("VOL-01", RuleDef.model_validate(stored))
-    assert live.vlm.recheck_s == 3 and live.vlm.max_parallel == 2 and "sac en plastique" in live.vlm.prompt
+    assert live.vlm.recheck_s == 3 and live.vlm.max_parallel == 2 and "plastic bag" in live.vlm.prompt
+    assert live.message.startswith("Suspicion: product placed")
     assert live.conditions[0].zone == "all screen" and live.conditions[0].value == 1
     assert repr(stored) == before
     custom = apply_current_tuning("CUSTOM", RuleDef.model_validate(stored))
     assert custom.vlm.prompt == "ancienne question" and custom.vlm.recheck_s == 6
+
+
+def test_after_an_alert_everyone_else_keeps_being_examined_without_any_pause():
+    eng = engine_for("VOL-01", min_presence_s=1)
+    thief, shopper = PersonObs(1, {"rayon"}), PersonObs(2, {"rayon"})
+    asked = []
+    for i in range(0, 241):                      # two minutes at 2 observations per second
+        t = i * 0.5
+        present = [thief, shopper] if t >= 5 else [thief]     # the second person arrives after 5 s
+        for c in eng.evaluate(Observation(t, present)):
+            asked.append((t, c.subject))
+            eng.vlm_result(1, c.subject == 1, t, c.subject)    # the model says yes for person 1 only
+    assert [s for _, s in asked].count(1) == 1                 # flagged once, never examined again
+    others = [t for t, s in asked if s == 2]
+    gaps = [b - a for a, b in zip(others, others[1:])]
+    assert others[0] <= 6.5 and max(gaps) <= 3.5               # no 60-second blind spot after the alert
+    assert len(others) >= 35
+
+
+def test_a_new_video_pass_forgets_who_was_flagged():
+    eng = engine_for("VOL-01", min_presence_s=1)
+    for t in (0, 1, 2):
+        for c in eng.evaluate(Observation(t, people(1, "rayon"))):
+            eng.vlm_result(1, True, t, c.subject)
+    assert all(eng.evaluate(Observation(t, people(1, "rayon"))) == [] for t in range(3, 30))
+    eng.reset()                                   # the video starts again: track ids restart from 1
+    assert any(eng.evaluate(Observation(t, people(1, "rayon"))) for t in range(30, 35))
+
+
+def test_scene_level_alerts_still_use_the_cooldown():
+    eng = engine_for("RAY-01")
+    fired = []
+    for i in range(0, 1400):
+        t = float(i)
+        for c in eng.evaluate(Observation(t, [], {"emplacement": 0.6})):
+            fired.append(t)
+            eng.vlm_result(1, True, t, c.subject)
+    assert fired == [60.0, 660.0, 1260.0]          # one alert, then silent for the 600 s cooldown

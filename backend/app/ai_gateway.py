@@ -20,30 +20,30 @@ from .db import get_setting
 from .rules.schema import METRICS_HELP, RuleDef
 
 ANALYSIS_SYSTEM = (
-    "Tu es un analyste de vidéosurveillance pour la grande distribution. "
-    "Tu observes uniquement ce qui est visible, sans supposer l'intention des personnes. "
-    'Réponds uniquement avec un objet JSON : {"detected": true|false, "confidence": nombre entre 0 et 1, '
-    '"explanation": "une phrase en français décrivant ce qui est visible"}.'
+    "You are a video-surveillance analyst for retail stores. "
+    "You report only what is visible, without assuming people's intentions. "
+    'Answer only with a JSON object: {"detected": true|false, "confidence": number between 0 and 1, '
+    '"explanation": "one sentence in English describing what is visible"}.'
 )
 
-RULE_SYSTEM = """Tu convertis une consigne en français en règle de vidéosurveillance au format JSON.
-Réponds uniquement avec un objet JSON de la forme :
-{"name": "titre court", "definition": {
-  "conditions": [{"metric": "...", "zone": "nom de zone ou null", "op": ">|>=|<|<=|==|!=", "value": nombre}],
-  "duration_s": secondes pendant lesquelles les conditions doivent rester vraies,
-  "vlm": null ou {"prompt": "question fermée posée au modèle de vision", "scope": "frame|zone|person",
-          "zone": "nom ou null", "frames": 1 à 8, "span_s": secondes, "required": true|false},
-  "cooldown_s": secondes avant une nouvelle alerte identique,
+RULE_SYSTEM = """You convert an instruction written in plain language into a video-surveillance rule in JSON.
+Answer only with a JSON object of this form:
+{"name": "short title", "definition": {
+  "conditions": [{"metric": "...", "zone": "zone name or null", "op": ">|>=|<|<=|==|!=", "value": number}],
+  "duration_s": seconds during which the conditions must stay true,
+  "vlm": null or {"prompt": "closed question asked to the vision model", "scope": "frame|zone|person",
+          "zone": "name or null", "frames": 1 to 8, "span_s": seconds, "required": true|false},
+  "cooldown_s": seconds before the same alert may be raised again,
   "severity": "info|warning|critical",
-  "requires_review": true si une vérification humaine est nécessaire (toujours pour une suspicion de vol),
-  "message": "texte de l'alerte"}}
-Métriques disponibles :
+  "requires_review": true when a human must verify (always for a theft suspicion),
+  "message": "text of the alert, in English"}}
+Available metrics:
 %(metrics)s
-Zones disponibles sur la caméra : %(zones)s
-N'utilise que ces métriques et ces zones. Toutes les conditions sont combinées par ET.
-Si la consigne décrit un geste ou un objet que les métriques ne mesurent pas, utilise une condition de présence
-(count ou max_dwell_s) et confie la vérification au bloc "vlm" avec "required": true.
-Si la consigne est impossible avec ces capacités, réponds {"error": "explication"}."""
+Zones available on the camera: %(zones)s
+Use only these metrics and zones. All conditions are combined with AND.
+If the instruction describes a gesture or an object the metrics cannot measure, use a presence condition
+(count or max_dwell_s) and leave the verification to the "vlm" block with "required": true.
+If the instruction cannot be done with these capabilities, answer {"error": "explanation"}."""
 
 
 class AIError(RuntimeError):
@@ -73,7 +73,7 @@ def extract_json(text: str) -> dict:
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
     start = text.find("{")
     if start < 0:
-        raise AIError(f"Réponse sans JSON : {text[:200]}")
+        raise AIError(f"The model answered without JSON: {text[:200]}")
     depth, in_str, esc = 0, False, False
     for i in range(start, len(text)):
         ch = text[i]
@@ -91,8 +91,8 @@ def extract_json(text: str) -> dict:
                 try:
                     return json.loads(text[start:i + 1])
                 except json.JSONDecodeError as e:
-                    raise AIError(f"JSON invalide : {e}") from e
-    raise AIError("JSON incomplet dans la réponse du modèle")
+                    raise AIError(f"Invalid JSON in the model answer: {e}") from e
+    raise AIError("Incomplete JSON in the model answer")
 
 
 def _encode(image: np.ndarray, max_side: int = 768) -> str:
@@ -107,7 +107,7 @@ def _encode(image: np.ndarray, max_side: int = 768) -> str:
 def _chat(messages: list[dict], max_tokens: int = 400, timeout: float | None = None) -> tuple[str, float, str]:
     cfg = ai_config()
     if not (cfg["enabled"] and cfg["base_url"]):
-        raise AIError("Moteur IA non configuré")
+        raise AIError("AI engine not configured")
     headers = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg.get("api_key") else {}
     body = {"model": cfg["model"], "messages": messages, "temperature": 0, "max_tokens": max_tokens,
             "response_format": {"type": "json_object"}}
@@ -121,9 +121,9 @@ def _chat(messages: list[dict], max_tokens: int = 400, timeout: float | None = N
             r.raise_for_status()
             content = r.json()["choices"][0]["message"]["content"]
     except httpx.HTTPStatusError as e:
-        raise AIError(f"Erreur HTTP {e.response.status_code} du moteur IA : {e.response.text[:200]}") from e
+        raise AIError(f"HTTP error {e.response.status_code} from the AI engine: {e.response.text[:200]}") from e
     except (httpx.HTTPError, KeyError, ValueError) as e:
-        raise AIError(f"Moteur IA injoignable ou réponse inattendue : {e}") from e
+        raise AIError(f"AI engine unreachable or unexpected answer: {e}") from e
     return content, round(time.monotonic() - t0, 2), cfg["model"]
 
 
@@ -136,7 +136,7 @@ def analyze(prompt: str, images: list[np.ndarray]) -> dict:
     data = extract_json(text)
     detected = data.get("detected")
     if isinstance(detected, str):
-        detected = detected.strip().lower() in ("true", "oui", "yes", "1")
+        detected = detected.strip().lower() in ("true", "yes", "oui", "1")
     try:
         confidence = min(max(float(data.get("confidence", 0.5)), 0.0), 1.0)
     except (TypeError, ValueError):
@@ -150,7 +150,7 @@ def interpret_rule(prompt: str, zones: list[dict]) -> dict:
     """Natural-language instruction -> {"name": ..., "definition": RuleDef}."""
     system = RULE_SYSTEM % {
         "metrics": "\n".join(f"- {k} : {v}" for k, v in METRICS_HELP.items()),
-        "zones": ", ".join(z["name"] for z in zones) or "(aucune zone définie)",
+        "zones": ", ".join(z["name"] for z in zones) or "(no zone defined)",
     }
     text, latency, model = _chat([{"role": "system", "content": system},
                                   {"role": "user", "content": prompt}], max_tokens=700)
@@ -160,7 +160,7 @@ def interpret_rule(prompt: str, zones: list[dict]) -> dict:
     try:
         definition = RuleDef.model_validate(data.get("definition", data))
     except Exception as e:
-        raise AIError(f"Le modèle a proposé une règle invalide : {e}") from e
+        raise AIError(f"The model proposed an invalid rule: {e}") from e
     return {"name": str(data.get("name") or prompt[:60]), "definition": definition,
             "latency_s": latency, "model": model}
 
@@ -168,10 +168,10 @@ def interpret_rule(prompt: str, zones: list[dict]) -> dict:
 def health() -> dict:
     cfg = ai_config()
     if not cfg["base_url"]:
-        return {"ok": False, "detail": "Aucune URL configurée"}
+        return {"ok": False, "detail": "No address configured"}
     try:
         text, latency, model = _chat(
-            [{"role": "user", "content": 'Réponds avec le JSON {"ok": true}.'}], max_tokens=20)
+            [{"role": "user", "content": 'Answer with the JSON {"ok": true}.'}], max_tokens=20)
         return {"ok": True, "latency_s": latency, "model": model, "detail": text.strip()[:100]}
     except AIError as e:
         return {"ok": False, "detail": str(e)}

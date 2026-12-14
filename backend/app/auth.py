@@ -47,7 +47,7 @@ class AuthMiddleware:
                     if scope["type"] == "websocket":
                         await send({"type": "websocket.close", "code": 4401})
                     else:
-                        await JSONResponse({"detail": "Authentification requise"}, status_code=401)(scope, receive, send)
+                        await JSONResponse({"detail": "Authentication required"}, status_code=401)(scope, receive, send)
                     return
         await self.app(scope, receive, send)
 
@@ -73,7 +73,7 @@ async def login(body: LoginIn, request: Request, response: Response) -> dict:
         return {"ok": True}
     if not hmac.compare_digest(body.password.encode(), settings.password.encode()):
         await asyncio.sleep(1.0)   # slows down guessing
-        raise HTTPException(401, "Mot de passe incorrect")
+        raise HTTPException(401, "Incorrect password")
     secure = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
     response.set_cookie(COOKIE, _token(), max_age=7 * 24 * 3600, httponly=True, samesite="lax", secure=secure)
     return {"ok": True}

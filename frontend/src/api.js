@@ -14,8 +14,8 @@ async function request(method, path, body, isForm = false) {
     res = await send().catch(() => null)
     if (res && ![502, 503, 504].includes(res.status)) break
     if (attempt >= 6) {
-      if (!res) throw new Error('Serveur injoignable. Vérifiez la connexion puis réessayez.')
-      throw new Error('Le serveur redémarre. Réessayez dans quelques secondes.')
+      if (!res) throw new Error('Server unreachable. Check your connection and try again.')
+      throw new Error('The server is starting up. Try again in a few seconds.')
     }
     await sleep(2500)
   }
@@ -25,7 +25,7 @@ async function request(method, path, body, isForm = false) {
     const msg = typeof d === 'string' ? d
       : d?.errors?.length ? d.errors.join(' ')
       : Array.isArray(d) ? d.map((e) => e.msg).join(' ')
-      : `Erreur ${res.status}`
+      : `Error ${res.status}`
     throw new Error(msg)
   }
   return data
@@ -46,9 +46,9 @@ export const api = {
       let data = null
       try { data = JSON.parse(xhr.responseText) } catch { /* not JSON */ }
       if (xhr.status >= 200 && xhr.status < 300) return resolve(data)
-      reject(new Error(typeof data?.detail === 'string' ? data.detail : `Erreur ${xhr.status}`))
+      reject(new Error(typeof data?.detail === 'string' ? data.detail : `Error ${xhr.status}`))
     }
-    xhr.onerror = () => reject(new Error("Connexion interrompue pendant l'envoi"))
+    xhr.onerror = () => reject(new Error('Connection lost during the upload'))
     xhr.send(form)
   }),
 }
@@ -123,13 +123,22 @@ export const isVideo = (f) => !!f && (f.type.startsWith('video/') || VIDEO_EXT.i
 
 export const SEVERITY = { info: 'info', warning: 'warning', critical: 'error' }
 export const STATE_LABEL = {
-  starting: 'Démarrage', running: 'Analyse en cours', reconnecting: 'Reconnexion',
-  finished: 'Vidéo terminée', stopped: 'Arrêtée', error: 'Erreur',
+  starting: 'Starting', running: 'Analysing', reconnecting: 'Reconnecting',
+  finished: 'Video finished', stopped: 'Stopped', error: 'Error', ready: 'Ready to start',
 }
 export const STATE_COLOR = {
   running: 'success', starting: 'default', reconnecting: 'warning',
-  finished: 'default', stopped: 'default', error: 'error',
+  finished: 'default', stopped: 'default', error: 'error', ready: 'info',
 }
-export const fmtTime = (iso) => new Date(iso).toLocaleString('fr-FR', {
+/**
+ * What a camera is doing. A recorded video that is not switched on is "ready": it waits for Start,
+ * or "finished" once it has played to the end.
+ */
+export const cameraState = (camera, stat) => {
+  if (camera.enabled) return stat?.state || 'starting'
+  if (camera.kind !== 'file') return 'stopped'
+  return stat?.state === 'finished' ? 'finished' : 'ready'
+}
+export const fmtTime = (iso) => new Date(iso).toLocaleString('en-GB', {
   day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
 })

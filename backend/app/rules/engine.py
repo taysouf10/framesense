@@ -14,6 +14,7 @@ from .schema import Condition, RuleDef
 OPS = {">": operator.gt, ">=": operator.ge, "<": operator.lt, "<=": operator.le,
        "==": operator.eq, "!=": operator.ne}
 GRACE_S = 1.5   # conditions may flicker off this long without resetting the timer
+FLAG_MEMORY_S = 120   # forget an alerted person this long after they were last seen
 NEVER = float("-inf")
 
 
@@ -56,6 +57,7 @@ class _State:
     last_fired: float = NEVER
     vlm_inflight: int = 0
     last_vlm: float = NEVER
+    flagged: dict[int, float] = field(default_factory=dict)   # person already alerted -> last time seen
     vlm_checked: dict[int | None, float] = field(default_factory=dict)
 
 
@@ -98,6 +100,7 @@ class RuleEngine:
         for st in self.state.values():
             st.since = st.false_since = None
             st.vlm_checked.clear()
+            st.flagged.clear()          # track ids start again from 1
 
     # ------------------------------------------------------------ metrics
 
@@ -158,7 +161,16 @@ class RuleEngine:
                 if st.vlm_inflight >= d.vlm.max_parallel or obs.t - st.last_vlm < d.vlm.min_interval_s:
                     continue
                 # ask about the person/scene checked least recently, at most every recheck_s
-                pool: list[int | None] = list(dict.fromkeys(subjects)) or [None]
+                # A person who already triggered an alert is left alone; everyone else is examined.
+                for p in obs.persons:
+                    if p.tid in st.flagged:
+                        st.flagged[p.tid] = obs.t
+                for tid in [k for k, seen in st.flagged.items() if obs.t - seen > FLAG_MEMORY_S]:
+                    del st.flagged[tid]
+                candidates = [s for s in dict.fromkeys(subjects) if s not in st.flagged]
+                if subjects and not candidates:
+                    continue
+                pool: list[int | None] = candidates or [None]
                 pool.sort(key=lambda s: st.vlm_checked.get(s, NEVER))
                 subject = pool[0]
                 if obs.t - st.vlm_checked.get(subject, NEVER) < d.vlm.recheck_s:
@@ -172,10 +184,16 @@ class RuleEngine:
             out.append(Candidate(rule, obs.t, round(held, 1), metrics, subject, needs_vlm=bool(d.vlm)))
         return out
 
-    def vlm_result(self, rule_id: int, fired: bool, t: float) -> None:
-        """Called when the contextual analysis of a candidate has finished."""
+    def vlm_result(self, rule_id: int, fired: bool, t: float, subject: int | None = None) -> None:
+        """Called when the contextual analysis of a candidate has finished.
+
+        An alert about an identified person silences that person only. An alert about the scene
+        (or about someone the tracker has not confirmed) starts the rule's cooldown instead.
+        """
         st = self.state.get(rule_id)
         if st:
             st.vlm_inflight = max(st.vlm_inflight - 1, 0)
-            if fired:
+            if fired and subject is not None and subject >= 0:
+                st.flagged[subject] = t
+            elif fired:
                 st.last_fired = t

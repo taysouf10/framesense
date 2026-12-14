@@ -76,7 +76,7 @@ modal deploy gpu/qwen_vlm.py
 ```
 
 Paste the printed URL followed by `/v1`, the model name `qwen-vl` and the key in the
-**Moteur IA** tab, then press "Tester la connexion". The first call starts the GPU and
+**AI engine** tab, then press "Test the connection". The first call starts the GPU and
 can take a few minutes; later calls take seconds. Without this step the four
 non-theft cases still work (SEC-01 and RAY-01 alert without AI confirmation); VOL-01
 stays inactive because it never alerts without the model.
@@ -85,12 +85,14 @@ Any other OpenAI-compatible endpoint works the same way (Ollama: `http://host:11
 
 ## Using the interface
 
-1. **Caméras** — add an RTSP address (with a connection test) or upload a recording.
+1. **Cameras** — add an RTSP address (with a connection test) or upload a recording.
+   A recording waits for you: nothing is analysed until you press **Start analysis**.
 2. **Zones** — click on the image to draw each zone (queue, cashier position, shelf slot…).
-   For RAY-01, press "Capturer la référence" while the shelf is full.
-3. **Règles** — "Activer un cas d'usage", pick the zones and thresholds, check, confirm.
-4. **Tableau de bord** — live annotated video, counts per zone, alerts and AI analyses as they happen.
-5. **Alertes** — snapshot, video extract, measurements, AI explanation; confirm or reject each
+   For RAY-01, press "Capture the reference" while the shelf is full.
+3. **Rules** — "Activate a use case", pick the zones and thresholds, check, confirm.
+4. **Dashboard** — press **Start analysis** on a recording; live annotated video, counts per zone,
+   alerts and AI checks as they happen. A recording plays once; "Play again" restarts it from its first second.
+5. **Alerts** — snapshot, video extract, measurements, AI explanation; confirm or reject each
    alert. The table at the top gives precision per use case on the alerts you reviewed.
 
 ## Development
@@ -109,12 +111,13 @@ Settings are environment variables prefixed `FS_` (see `.env.example` and `backe
 |---|---|---|
 | 1 | branch `release/v1` | Baseline. Shoplifting check: each person every 6 s, one AI request at a time. |
 | 2 | branch `release/v2` | Each person every 3 s, two AI requests at once, plastic bags and carrier bags count as personal bags. |
+| 3 | branch `release/v3` | A person who triggered an alert is no longer examined, everyone else is (no pause after an alert). Uploaded videos wait for Start and play once. Interface, alerts and AI answers in English. |
 
-Rules created from a use case keep their zones and thresholds in the database, but the question
-asked to the AI model and its pacing come from the running code. Nothing in the database changes
+Rules created from a use case keep their zones and thresholds in the database, but their name, alert
+text, the question asked to the AI model and its pacing come from the running code. Nothing in the database changes
 between versions, so going back is only a matter of deploying the older branch: on Railway,
 redeploy the service from the last commit of `release/v1` (or roll back to its deployment).
-The version in use is shown at the bottom of the **Moteur IA** tab.
+The version in use is shown at the bottom of the **AI engine** tab.
 
 ## Known limits of this POC
 
