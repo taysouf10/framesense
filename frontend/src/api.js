@@ -124,21 +124,27 @@ export const isVideo = (f) => !!f && (f.type.startsWith('video/') || VIDEO_EXT.i
 export const SEVERITY = { info: 'info', warning: 'warning', critical: 'error' }
 export const STATE_LABEL = {
   starting: 'Starting', running: 'Analysing', reconnecting: 'Reconnecting',
-  finished: 'Video finished', stopped: 'Stopped', error: 'Error', ready: 'Ready to start',
+  finished: 'Scan complete', stopped: 'Stopped', error: 'Error', ready: 'Ready to start',
+  scanning: 'Scanning', finishing: 'Finishing AI checks',
 }
 export const STATE_COLOR = {
   running: 'success', starting: 'default', reconnecting: 'warning',
-  finished: 'default', stopped: 'default', error: 'error', ready: 'info',
+  finished: 'default', stopped: 'default', error: 'error', ready: 'info', scanning: 'success', finishing: 'success',
 }
 /**
  * What a camera is doing. A recorded video that is not switched on is "ready": it waits for Start,
  * or "finished" once it has played to the end.
  */
 export const cameraState = (camera, stat) => {
-  if (camera.enabled) return stat?.state || 'starting'
-  if (camera.kind !== 'file') return 'stopped'
-  return stat?.state === 'finished' ? 'finished' : 'ready'
+  const isFile = camera.kind === 'file'
+  if (camera.enabled) {
+    const state = stat?.state || 'starting'
+    return isFile && state === 'running' ? 'scanning' : state
+  }
+  if (!isFile) return 'stopped'
+  return ['finished', 'error'].includes(stat?.state) ? stat.state : 'ready'
 }
+export const fmtClock = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`
 export const fmtTime = (iso) => new Date(iso).toLocaleString('en-GB', {
   day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
 })

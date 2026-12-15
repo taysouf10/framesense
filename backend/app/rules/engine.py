@@ -14,7 +14,9 @@ from .schema import Condition, RuleDef
 OPS = {">": operator.gt, ">=": operator.ge, "<": operator.lt, "<=": operator.le,
        "==": operator.eq, "!=": operator.ne}
 GRACE_S = 1.5   # conditions may flicker off this long without resetting the timer
+MIN_TAIL_S = 0.4   # shortest unexamined stretch worth a last clip when a person leaves
 FLAG_MEMORY_S = 120   # forget an alerted person this long after they were last seen
+WINDOW_OVERLAP_S = 1.0   # consecutive clips of a person share this much, so a gesture is never cut in two
 NEVER = float("-inf")
 
 
@@ -48,6 +50,7 @@ class Candidate:
     metrics: dict[str, float]
     subject: int | None = None     # track id of the person concerned, when relevant
     needs_vlm: bool = False
+    window_s: float | None = None  # windowed checks: how much time before `t` this clip must cover
 
 
 @dataclass
@@ -58,6 +61,9 @@ class _State:
     vlm_inflight: int = 0
     last_vlm: float = NEVER
     flagged: dict[int, float] = field(default_factory=dict)   # person already alerted -> last time seen
+    first: dict[int, float] = field(default_factory=dict)     # windowed: when each person appeared
+    present: dict[int, float] = field(default_factory=dict)   # windowed: when each person was last seen
+    skipped: int = 0                                          # windowed: clips dropped because the AI was busy
     vlm_checked: dict[int | None, float] = field(default_factory=dict)
 
 
@@ -101,6 +107,8 @@ class RuleEngine:
             st.since = st.false_since = None
             st.vlm_checked.clear()
             st.flagged.clear()          # track ids start again from 1
+            st.first.clear()
+            st.present.clear()
 
     # ------------------------------------------------------------ metrics
 
@@ -143,6 +151,10 @@ class RuleEngine:
         for rule in self.rules:
             d, st = rule.definition, self.state[rule.id]
             ok, metrics, subjects = self._check(d, obs)
+            if d.vlm and d.vlm.windowed:
+                visible = {p.tid for p in obs.persons}      # in this very frame, not within the dwell grace
+                out += self._windowed(rule, st, obs.t, [s for s in subjects if s in visible] if ok else [], metrics)
+                continue
             if not ok:
                 if st.since is not None:
                     if st.false_since is None:
@@ -183,6 +195,72 @@ class RuleEngine:
                 st.last_fired = obs.t
             out.append(Candidate(rule, obs.t, round(held, 1), metrics, subject, needs_vlm=bool(d.vlm)))
         return out
+
+    def _ask(self, rule: ActiveRule, st: _State, t: float, tid: int, covered_from: float, metrics: dict) -> Candidate:
+        st.vlm_inflight += 1
+        st.last_vlm = t
+        st.vlm_checked[tid] = t
+        v = rule.definition.vlm
+        # a clip reaches back to the previous one, and never further than the model's window
+        window = min(max(t - covered_from, MIN_TAIL_S) + WINDOW_OVERLAP_S, max(v.span_s, v.recheck_s))
+        return Candidate(rule, t, round(t - st.first.get(tid, t), 1), metrics, tid, needs_vlm=True,
+                         window_s=round(window, 2))
+
+    def _windowed(self, rule: ActiveRule, st: _State, t: float, subjects: list[int], metrics: dict) -> list[Candidate]:
+        """Continuous coverage: every tracked person gets one clip per recheck_s, and a last one when they leave."""
+        v = rule.definition.vlm
+        out: list[Candidate] = []
+        here = [tid for tid in dict.fromkeys(subjects) if tid >= 0]
+        for tid in here:
+            st.first.setdefault(tid, t)
+            st.present[tid] = t
+            if tid in st.flagged:
+                st.flagged[tid] = t
+        for tid in [k for k, seen in st.flagged.items() if t - seen > FLAG_MEMORY_S]:
+            del st.flagged[tid]
+
+        # people who left: examine the part that no clip has covered yet
+        for tid in [k for k, seen in st.present.items() if t - seen > GRACE_S]:
+            out += self._leave(rule, st, tid, metrics)
+
+        # people still here, longest-waiting first
+        due = [tid for tid in here if tid not in st.flagged
+               and t - st.vlm_checked.get(tid, st.first[tid]) >= v.recheck_s]
+        due.sort(key=lambda tid: st.vlm_checked.get(tid, st.first[tid]))
+        for tid in due:
+            if st.vlm_inflight >= v.max_parallel or t - st.last_vlm < v.min_interval_s:
+                break      # live stream and the AI is busy: this person is looked at on a later frame
+            out.append(self._ask(rule, st, t, tid, st.vlm_checked.get(tid, st.first[tid]), metrics))
+        return out
+
+    def _leave(self, rule: ActiveRule, st: _State, tid: int, metrics: dict) -> list[Candidate]:
+        v = rule.definition.vlm
+        last = st.present.pop(tid)
+        first = st.first.pop(tid, last)
+        since = st.vlm_checked.pop(tid, first)
+        if tid in st.flagged or last - since < MIN_TAIL_S:
+            return []
+        if st.vlm_inflight >= v.max_parallel:
+            st.skipped += 1
+            return []
+        st.first[tid] = first                 # _ask reads it for the "seen for" figure
+        candidate = self._ask(rule, st, last, tid, since, metrics)
+        st.first.pop(tid, None)
+        st.vlm_checked.pop(tid, None)
+        return [candidate]
+
+    def flush(self) -> list[Candidate]:
+        """End of a recording: examine what is left of everyone still in view."""
+        out: list[Candidate] = []
+        for rule in self.rules:
+            v, st = rule.definition.vlm, self.state[rule.id]
+            if v and v.windowed:
+                for tid in list(st.present):
+                    out += self._leave(rule, st, tid, {})
+        return out
+
+    def skipped(self) -> int:
+        return sum(st.skipped for st in self.state.values())
 
     def vlm_result(self, rule_id: int, fired: bool, t: float, subject: int | None = None) -> None:
         """Called when the contextual analysis of a candidate has finished.

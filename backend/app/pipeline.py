@@ -25,7 +25,7 @@ from .vision import (Detector, Person, annotate, assign_zones, zone_difference,
 
 log = logging.getLogger("framesense.pipeline")
 os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
-ai_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="ai")
+ai_pool = ThreadPoolExecutor(max_workers=max(settings.ai_parallel, 1), thread_name_prefix="ai")
 
 
 def ref_path(camera_id: int, zone: str):
@@ -94,13 +94,23 @@ class CameraWorker(threading.Thread):
         self.diff_zones: set[str] = set()
         self.need_pose = False
         self._ai_backoff_until = 0.0
+        # An uploaded video is scanned from end to end as fast as possible; a camera is followed live.
+        self.scan = camera.kind == "file"
+        self._ai_lock = threading.Lock()
+        self._ai_slots = threading.Semaphore(max(settings.ai_parallel, 1) * 2)   # scan: clips waiting for the model
+        self.ai_pending = 0
+        self.ai_done = 0
+        self.ai_alerts = 0
+        self._ai_failed: str | None = None
+        self._last_live_encode = 0.0
         self.zone_diff: dict[str, float | None] = {}
         self._last_diff_t = float("-inf")
         self._last_stats = 0.0
         self._fps = 0.0
         self._last_wall = None
         self.status: dict = {"camera_id": self.cam_id, "state": "starting", "fps": 0.0,
-                             "persons": 0, "zones": {}, "t": 0.0, "detail": ""}
+                             "persons": 0, "zones": {}, "t": 0.0, "detail": "", "scan": self.scan,
+                             "progress": None, "speed": None, "ai_pending": 0, "ai_done": 0, "ai_skipped": 0}
         self.reload_rules()
         self.load_refs()
 
@@ -112,7 +122,8 @@ class CameraWorker(threading.Thread):
         active = []
         for r in rows:
             try:
-                definition = apply_current_tuning(r.use_case, RuleDef.model_validate(r.definition))
+                definition = apply_current_tuning(r.use_case, RuleDef.model_validate(r.definition),
+                                                  mode="scan" if self.scan else "live", parallel=settings.ai_parallel)
                 active.append(ActiveRule(r.id, preset_name(r.use_case, r.name), r.use_case, definition))
             except Exception as e:
                 log.warning("rule %s ignored: %s", r.id, e)
@@ -166,13 +177,17 @@ class CameraWorker(threading.Thread):
                 finished = self._run_file(cap) if self.kind == "file" else self._run_live(cap)
             except Exception as e:
                 log.exception("camera %s crashed", self.cam_id)
+                if self.scan:       # starting the scan over by itself would repeat the alerts already raised
+                    self._set_state("error", f"Scan stopped by an error: {e}")
+                    self._mark_finished()
+                    return
                 self._set_state("reconnecting", f"Error: {e}")
                 finished = False
                 self.stop_event.wait(2)
             finally:
                 cap.release()
             if finished:
-                self._set_state("finished", "End of the video")
+                self._set_state("error" if self._ai_failed else "finished", self.status.get("detail") or "End of the video")
                 self._mark_finished()
                 return
             if not self.stop_event.is_set() and self.kind != "file":
@@ -180,35 +195,50 @@ class CameraWorker(threading.Thread):
         self._set_state("stopped", "")
 
     def _run_file(self, cap: cv2.VideoCapture) -> bool:
-        """Recorded video, played at real-time pace. Returns True when it ended for good."""
+        """Uploaded video: scanned from its first to its last frame, as fast as the machine allows.
+
+        Nothing is paced to real time and nothing is dropped: when the AI model is slower than the
+        scan, the scan waits for it. Returns True when the scan is over.
+        """
         src_fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
         if not 1 <= src_fps <= 120:
             src_fps = 25.0
-        step = max(1, round(src_fps / settings.analysis_fps))
-        offset, index, wall0 = 0.0, 0, time.monotonic()
-        while not self.stop_event.is_set():
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        step = 1 if settings.scan_fps <= 0 else max(1, round(src_fps / settings.scan_fps))
+        index, started = 0, time.monotonic()
+        while not self.stop_event.is_set() and not self._ai_failed:
             for _ in range(step - 1):
                 cap.grab()
             ok, frame = cap.read()
-            index += step
             if not ok:
-                if not self.loop or index <= step:
-                    return True
-                offset += index / src_fps        # keep time monotonic across loops
-                index = 0
-                cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                self.engine.reset()
-                self.detector.reset()
-                self.ring.clear()
-                continue
-            t = offset + index / src_fps
+                break
+            index += step
+            t = index / src_fps
+            elapsed = time.monotonic() - started
+            self.status.update(progress=round(min(index / total, 1.0), 3) if total else None,
+                               speed=round(t / elapsed, 1) if elapsed > 1 else None)
             self._process(frame, t)
-            delay = wall0 + t - time.monotonic()
-            if delay > 0:
-                self.stop_event.wait(delay)
-            elif delay < -2:                     # slower than real time: do not accumulate debt
-                wall0 = time.monotonic() - t
-        return False
+        if self.stop_event.is_set():
+            return False
+        if not self._ai_failed:
+            for c in self.engine.flush():            # whoever is still in view at the last frame
+                self._on_candidate(c, self._snapshot_at(c.t))
+            self._set_state("finishing", "Waiting for the last AI checks")
+            while self.ai_pending > 0 and not self.stop_event.is_set() and not self._ai_failed:
+                self.stop_event.wait(0.2)
+                self._publish_stats()
+        if self.stop_event.is_set():
+            return False
+        took = time.monotonic() - started
+        if self._ai_failed:
+            self.status["detail"] = f"Scan stopped at {index / src_fps:.0f} s of video: {self._ai_failed}"
+        else:
+            self.status.update(progress=1.0, detail=(
+                f"Scan complete in {took:.0f} s: {index / src_fps:.0f} s of video, "
+                f"{self.ai_done} AI check{'' if self.ai_done == 1 else 's'}, "
+                f"{self.ai_alerts} alert{'' if self.ai_alerts == 1 else 's'}"))
+        log.info("camera %s: %s", self.cam_id, self.status["detail"])
+        return True
 
     def _run_live(self, cap: cv2.VideoCapture) -> bool:
         """Live stream: a grabber keeps only the newest frame so analysis never lags."""
@@ -271,12 +301,18 @@ class CameraWorker(threading.Thread):
         while self.ring and t - self.ring[0][0] > settings.clip_seconds:
             self.ring.popleft()
         annotated = annotate(frame, people, zones, counts)
-        ok, live = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 75])
-        self.latest_frame, self.latest_jpeg = frame, live.tobytes()
-        self.frame_seq += 1
+        now = time.monotonic()
+        if not self.scan or now - self._last_live_encode >= 0.08 or self.latest_jpeg is None:
+            # a scan runs faster than anyone can watch: the view is refreshed about 12 times a second
+            self._last_live_encode = now
+            ok, live = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 75])
+            self.latest_jpeg = live.tobytes()
+            self.frame_seq += 1
+        self.latest_frame = frame
 
         for c in candidates:
-            self._on_candidate(c, annotated, people)
+            # a clip about someone who has just left is illustrated by a frame in which they were there
+            self._on_candidate(c, annotated if c.t >= t - 0.3 else self._snapshot_at(c.t))
 
         now = time.monotonic()
         if self._last_wall is not None:
@@ -285,8 +321,20 @@ class CameraWorker(threading.Thread):
         self.status.update(fps=round(self._fps, 1), persons=len(people), zones=counts, t=round(t, 1),
                            zone_diff={k: (None if v is None else round(v, 2)) for k, v in self.zone_diff.items()})
         if now - self._last_stats >= 1.0:
-            self._last_stats = now
-            hub.publish({"type": "stats", **self.status})
+            self._publish_stats()
+
+    def _publish_stats(self) -> None:
+        self._last_stats = time.monotonic()
+        self.status.update(ai_pending=self.ai_pending, ai_done=self.ai_done, ai_skipped=self.engine.skipped())
+        hub.publish({"type": "stats", **self.status})
+
+    def _snapshot_at(self, t: float) -> np.ndarray:
+        """The frame closest to time t among the last seconds kept in memory."""
+        entries = list(self.ring)
+        if not entries:
+            return self.latest_frame
+        entry = min(entries, key=lambda e: abs(e[0] - t))
+        return cv2.imdecode(np.frombuffer(entry[1], np.uint8), cv2.IMREAD_COLOR)
 
     # ------------------------------------------------------------ events
 
@@ -295,35 +343,68 @@ class CameraWorker(threading.Thread):
         span = entries[-1][0] - entries[0][0] if len(entries) > 1 else 0
         return [e[1] for e in entries], (len(entries) - 1) / span if span > 0 else settings.analysis_fps
 
-    def _on_candidate(self, c: Candidate, annotated: np.ndarray, people: list[Person]) -> None:
+    def _on_candidate(self, c: Candidate, snapshot: np.ndarray) -> None:
         d = c.rule.definition
         frames, fps = self._clip()
         details = {"metrics": c.metrics, "held_s": c.held_s, "subject": c.subject}
-        fire = lambda ai: events.create_alert(  # noqa: E731
-            rule=c.rule, camera_id=self.cam_id, video_time=c.t, snapshot=annotated,
-            clip_frames=frames, clip_fps=fps, details=details, ai=ai)
+
+        def fire(ai):
+            self.ai_alerts += 1 if c.needs_vlm else 0
+            return events.create_alert(
+                rule=c.rule, camera_id=self.cam_id, video_time=c.t, snapshot=snapshot,
+                clip_frames=frames, clip_fps=fps, details=details, ai=ai)
+
         if not c.needs_vlm:
             fire(None)
         elif ai_gateway.ai_configured() and time.monotonic() >= self._ai_backoff_until:
-            images = self._vlm_images(d.vlm, c.subject)
+            images = self._vlm_images(d.vlm, c.subject, c.t if c.window_s else None, c.window_s)
+            if self.scan:
+                # a scan never drops a clip: it waits here until the model has room for it
+                while not self._ai_slots.acquire(timeout=0.2):
+                    self._publish_stats()
+                    if self.stop_event.is_set() or self._ai_failed:
+                        self.engine.vlm_result(c.rule.id, False, c.t, c.subject)
+                        return
+            with self._ai_lock:
+                self.ai_pending += 1
             ai_pool.submit(self._vlm_job, c, images, fire)
         elif d.vlm.required:
-            self.engine.vlm_result(c.rule.id, False, c.t)
+            self.engine.vlm_result(c.rule.id, False, c.t, c.subject)
+            if self.scan:      # a scan that cannot ask the model would report "nothing found" wrongly
+                self._ai_failed = "no AI engine is configured (see the AI engine tab)"
             self.status["detail"] = f'Rule "{c.rule.name}" is waiting: AI engine unavailable'
         else:
             self.engine.vlm_result(c.rule.id, True, c.t, c.subject)
             fire({"skipped": True, "explanation": "AI engine unavailable: alert not confirmed by the AI"})
 
     def _vlm_job(self, c: Candidate, images: list[np.ndarray], fire) -> None:
+        try:
+            self._vlm_check(c, images, fire)
+        except Exception:
+            log.exception("AI check crashed")
+            self.engine.vlm_result(c.rule.id, False, c.t, c.subject)
+        finally:
+            with self._ai_lock:
+                self.ai_pending -= 1
+                self.ai_done += 1
+            if self.scan:
+                self._ai_slots.release()
+
+    def _vlm_check(self, c: Candidate, images: list[np.ndarray], fire) -> None:
         v = c.rule.definition.vlm
         try:
             result = ai_gateway.analyze(v.prompt, images)
         except ai_gateway.AIError as e:
-            log.warning("AI analysis failed (pausing AI requests for 30 s): %s", e)
-            self._ai_backoff_until = time.monotonic() + 30   # do not hammer an engine that is rejecting us
             self.engine.vlm_result(c.rule.id, not v.required, c.t, c.subject)
             hub.publish({"type": "ai_check", "camera_id": self.cam_id, "rule": c.rule.name,
                          "use_case": c.rule.use_case, "error": str(e)})
+            if self.scan:
+                # skipping part of a video silently would defeat the scan: stop and say why
+                log.warning("AI analysis failed, scan stopped: %s", e)
+                self._ai_failed = f"the AI engine does not answer ({e})"
+                return
+            log.warning("AI analysis failed (pausing AI requests for 30 s): %s", e)
+            self._ai_backoff_until = time.monotonic() + 30   # do not hammer an engine that is rejecting us
             if not v.required:
                 fire({"error": str(e), "explanation": "AI analysis failed: alert not confirmed by the AI"})
             return
@@ -335,16 +416,27 @@ class CameraWorker(threading.Thread):
                  result["explanation"][:160])
         self.engine.vlm_result(c.rule.id, positive, c.t, c.subject)
         hub.publish({"type": "ai_check", "camera_id": self.cam_id, "rule": c.rule.name,
-                     "use_case": c.rule.use_case, "positive": positive, **result})
+                     "use_case": c.rule.use_case, "positive": positive, "video_time": round(c.t, 1), **result})
         if positive:
             fire(result)
 
-    def _vlm_images(self, v: VlmStep, subject: int | None) -> list[np.ndarray]:
+    def _vlm_images(self, v: VlmStep, subject: int | None, t_end: float | None = None,
+                    window_s: float | None = None) -> list[np.ndarray]:
+        """The images sent to the model: `v.frames` moments spread over the window that ends at t_end.
+
+        For a person they are all cut to one steady rectangle around that person, taken only from
+        the frames in which the tracker saw them.
+        """
         entries = list(self.ring)
         if not entries:
             return []
-        t_end = entries[-1][0]
-        window = [e for e in entries if t_end - e[0] <= max(v.span_s, 0.01)] or entries[-1:]
+        if t_end is None:
+            t_end = entries[-1][0]
+        span = max(window_s if window_s is not None else v.span_s, 0.01)
+        window = [e for e in entries if t_end - span <= e[0] <= t_end + 1e-6]
+        if v.scope == "person" and subject is not None:
+            window = [e for e in window if subject in e[2]] or window
+        window = window or entries[-1:]
         if v.frames == 1 or len(window) == 1:
             picked = window[-1:]
         else:

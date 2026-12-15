@@ -1,9 +1,8 @@
-"""Qwen-VL on a serverless GPU (Modal), exposed as an OpenAI-compatible API.
+"""Qwen3-VL on your own cloud GPU (Modal), exposed as an OpenAI-compatible API.
 
-FrameSense only calls this service when a rule needs contextual analysis
-(VOL-01, confirmation of SEC-01 / RAY-01) or to turn a prompt into a rule.
-The GPU starts on the first request and stops after a few idle minutes,
-so you pay per second of actual use.
+The same model family FrameSense runs locally with Ollama, on a GPU that handles many requests at
+once. The GPU starts on the first request and stops after a few idle minutes, so you pay per
+second of use.
 
 One-time setup:
     pip install modal && modal setup
@@ -13,12 +12,13 @@ Deploy:
     modal deploy gpu/qwen_vlm.py
 
 Modal prints a URL like https://<workspace>--framesense-qwen-serve.modal.run
-In FrameSense (Moteur IA tab, or .env):
+In FrameSense ("AI engine" tab, or backend/.env):
     API address = that URL + /v1      model = qwen-vl      key = the VLM_API_KEY above
+and raise FS_AI_PARALLEL (8 is a good start): this server answers several requests at once.
 
 Options (environment variables at deploy time):
-    FS_MODAL_MODEL   Hugging Face model id      (default Qwen/Qwen2.5-VL-7B-Instruct)
-    FS_MODAL_GPU     Modal GPU type             (default L4, 24 GB; A10G is faster)
+    FS_MODAL_MODEL     Hugging Face model id   (default Qwen/Qwen3-VL-8B-Instruct)
+    FS_MODAL_GPU       Modal GPU type          (default L4, 24 GB; A10G is faster)
     FS_MODAL_IDLE_MIN  minutes kept warm after the last request (default 5)
 """
 import os
@@ -26,7 +26,7 @@ import subprocess
 
 import modal
 
-MODEL = os.environ.get("FS_MODAL_MODEL", "Qwen/Qwen2.5-VL-7B-Instruct")
+MODEL = os.environ.get("FS_MODAL_MODEL", "Qwen/Qwen3-VL-8B-Instruct")
 GPU = os.environ.get("FS_MODAL_GPU", "L4")
 IDLE_MINUTES = int(os.environ.get("FS_MODAL_IDLE_MIN", "5"))
 PORT = 8000
@@ -53,7 +53,7 @@ app = modal.App("framesense-qwen")
     volumes={"/root/.cache/huggingface": hf_cache, "/root/.cache/vllm": vllm_cache},
     secrets=[modal.Secret.from_name("framesense-vlm")],
 )
-@modal.concurrent(max_inputs=8)
+@modal.concurrent(max_inputs=16)
 @modal.web_server(port=PORT, startup_timeout=15 * MINUTES)
 def serve() -> None:
     cmd = [

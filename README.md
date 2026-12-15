@@ -11,36 +11,64 @@ This POC covers the six use cases of the POC scope:
 | CAI-01 | Customer at an open till with no cashier for 30 s | detection + zones + timer |
 | CAI-02 | More than 5 customers in a queue for 20 s | detection + zones + timer |
 | CAI-03 | A customer waits more than 5 min | tracking + dwell time |
-| VOL-01 | Product put in a pocket or personal bag | presence in shelf zone, then Qwen-VL on a 6-frame sequence; **human review mandatory** |
+| VOL-01 | Product put in a pocket or personal bag | every person in the shelf zone is shown to Qwen3-VL as short back-to-back clips; **human review mandatory** |
 | SEC-01 | A person falls | pose estimation for 2 s, confirmed by Qwen-VL when available |
 | RAY-01 | Empty product slot for 60 s | zone compared with a "full shelf" reference image, confirmed by Qwen-VL when available |
 
-All thresholds are editable. Rules can also be written in plain French ("Créer par consigne"):
+All thresholds are editable. Rules can also be written in plain language ("Create from an instruction"):
 the model proposes a JSON rule, the platform checks it can execute it, you confirm.
+
+## Two ways of analysing
+
+| | Uploaded video (scan) | Live camera (RTSP) |
+|---|---|---|
+| Frames read | every frame, as fast as the machine allows | the latest frame, about `FS_ANALYSIS_FPS` per second |
+| Shoplifting check | each person, the whole time they are in view: a clip every 3 s of video, plus a last clip when they leave | each person in view every 2 s, on their last 3 s |
+| Model slower than the video | the scan waits, nothing is skipped | the check is skipped (and counted), the stream goes on |
+| End | "Scan complete" with the number of AI checks and alerts | runs until stopped |
+
+In both modes several AI requests run at the same time (`FS_AI_PARALLEL`, 4 by default), there is no
+minimum presence time, and a person who triggered an alert is not examined again.
 
 ## Architecture
 
 ```
  cameras (RTSP) / MP4 uploads
           │
- ┌────────▼──────────────────────────── Docker Compose (one machine) ─┐
+ ┌────────▼──────────────────────────────── one machine ──────────────┐
  │ backend (FastAPI)                                                  │
  │   ingestion   OpenCV/FFmpeg, reconnection, latest-frame grabbing   │
  │   vision      YOLO11 detector + ByteTrack, zones, pose for falls   │
  │   rules       JSON rules: counting, conditions, durations          │
- │   AI gateway  OpenAI-compatible client, strict JSON answers ───────┼──► Qwen-VL on a
- │   events      dedup, snapshot + H.264 extract, SQLite, WebSocket   │    serverless GPU (Modal)
- │ frontend (React + Material UI, served by nginx)                    │
+ │   AI gateway  OpenAI-compatible client, strict JSON answers ───────┼──► Qwen3-VL 8B: Ollama on the
+ │   events      dedup, snapshot + H.264 extract, SQLite, WebSocket   │    same machine, or your Modal GPU
+ │ frontend (React + Material UI)                                     │
  └────────────────────────────────────────────────────────────────────┘
 ```
 
-The Compose stack runs on any machine that can reach the cameras (a PC in the store,
-a laptop, a server). Detection and tracking run there, on CPU or on a local GPU.
-Only the multimodal model needs a large GPU, and it is called on demand with a handful
-of frames, so it lives on Modal and costs nothing while idle. Cameras never have to be
-exposed to the internet.
+Everything runs on one machine that can reach the cameras. Detection and tracking use its GPU
+when it has one (NVIDIA or Apple Silicon). The multimodal model is the same Qwen3-VL 8B in both
+set-ups: served by Ollama on the machine itself, so no image leaves it, or by vLLM on a Modal GPU
+that you own, starts on demand and handles more requests at once. Cameras never have to be exposed
+to the internet.
 
 ## Run it
+
+### On a Mac with Apple Silicon (everything local)
+
+Needs [Homebrew](https://brew.sh) and about 12 GB of free disk. Sized for 24 GB of memory.
+
+```bash
+git clone https://github.com/taysouf10/framesense.git && cd framesense
+./scripts/mac-setup.sh        # once: tools, the AI model (about 6 GB), Python environment, interface
+./scripts/mac-run.sh          # every time: starts Ollama and FrameSense, opens http://localhost:8000
+```
+
+It runs natively, not in Docker: a container on macOS cannot use the Apple GPU. Settings are in
+`backend/.env`. If the Ollama app is already running it may answer one request at a time; quit it
+from the menu bar and let `mac-run.sh` start Ollama with `FS_AI_PARALLEL` requests at once.
+
+### With Docker (Linux, NVIDIA or CPU)
 
 ```bash
 cp .env.example .env            # optional
@@ -67,7 +95,7 @@ A paused instance sends nothing out, so hosts that sleep idle containers (Railwa
 can put it to sleep; the first page load after a sleep takes a few seconds. Leave it at `0`
 for a real deployment that must watch cameras around the clock.
 
-### Qwen-VL on Modal
+### Qwen3-VL on Modal (your own cloud GPU)
 
 ```bash
 pip install modal && modal setup
@@ -76,22 +104,23 @@ modal deploy gpu/qwen_vlm.py
 ```
 
 Paste the printed URL followed by `/v1`, the model name `qwen-vl` and the key in the
-**AI engine** tab, then press "Test the connection". The first call starts the GPU and
-can take a few minutes; later calls take seconds. Without this step the four
-non-theft cases still work (SEC-01 and RAY-01 alert without AI confirmation); VOL-01
-stays inactive because it never alerts without the model.
+**AI engine** tab (or in `backend/.env`), then press "Test the connection". The first call starts
+the GPU and can take a few minutes; later calls take seconds, and the GPU stops after five idle
+minutes. Raise `FS_AI_PARALLEL` to 8 or more with this server. Without any AI engine the four
+non-theft cases still work (SEC-01 and RAY-01 alert without AI confirmation); VOL-01 stays
+inactive because it never alerts without the model.
 
-Any other OpenAI-compatible endpoint works the same way (Ollama: `http://host:11434/v1`).
+Any other OpenAI-compatible endpoint works the same way.
 
 ## Using the interface
 
 1. **Cameras** — add an RTSP address (with a connection test) or upload a recording.
-   A recording waits for you: nothing is analysed until you press **Start analysis**.
+   A recording waits for you: nothing is analysed until you press **Start the scan**.
 2. **Zones** — click on the image to draw each zone (queue, cashier position, shelf slot…).
    For RAY-01, press "Capture the reference" while the shelf is full.
 3. **Rules** — "Activate a use case", pick the zones and thresholds, check, confirm.
-4. **Dashboard** — press **Start analysis** on a recording; live annotated video, counts per zone,
-   alerts and AI checks as they happen. A recording plays once; "Play again" restarts it from its first second.
+4. **Dashboard** — press **Start the scan** on a recording; annotated video, progress, counts per zone,
+   alerts and AI checks as they happen. "Scan again" restarts it from its first frame.
 5. **Alerts** — snapshot, video extract, measurements, AI explanation; confirm or reject each
    alert. The table at the top gives precision per use case on the alerts you reviewed.
 
@@ -112,6 +141,7 @@ Settings are environment variables prefixed `FS_` (see `.env.example` and `backe
 | 1 | branch `release/v1` | Baseline. Shoplifting check: each person every 6 s, one AI request at a time. |
 | 2 | branch `release/v2` | Each person every 3 s, two AI requests at once, plastic bags and carrier bags count as personal bags. |
 | 3 | branch `release/v3` | A person who triggered an alert is no longer examined, everyone else is (no pause after an alert). Uploaded videos wait for Start and play once. Interface, alerts and AI answers in English. |
+| 4 | branch `release/v4` | Local AI model (Qwen3-VL 8B with Ollama on a Mac, or on Modal) instead of a hosted provider. Uploaded videos are scanned frame by frame at full speed with every moment of every person examined; live cameras are checked every 2 s. No minimum presence time. Parallel AI requests. Apple GPU support. |
 
 Rules created from a use case keep their zones and thresholds in the database, but their name, alert
 text, the question asked to the AI model and its pacing come from the running code. Nothing in the database changes
@@ -125,4 +155,7 @@ The version in use is shown at the bottom of the **AI engine** tab.
 - Fall detection is a posture heuristic; RAY-01 is a visual difference against a reference.
   Both are meant to be measured on real footage, then tuned or replaced.
 - Recall cannot be measured from the alert list alone: the benchmark needs annotated videos.
+- Version 4 on macOS (Apple GPU, Ollama) and the Modal script were written without access to a Mac or a Modal
+  account: the scan logic is tested with a stand-in model, the real model speed and accuracy are still to be measured.
+- On a host without a GPU a full-frame scan is slow; set `FS_SCAN_FPS` (for example 6) to scan fewer frames.
 - SQLite and local files, one process: sized for 1–2 cameras, as in the POC plan.

@@ -37,12 +37,12 @@ export default function AISettings({ notify }) {
         <CardContent>
           <Stack spacing={2}>
             <Typography variant="body2" color="text.secondary">
-              FrameSense asks a vision-language model (Qwen-VL) through an OpenAI-compatible API. The model can run
-              at a hosted provider (OpenRouter), on an on-demand GPU (Modal) or on a local server (Ollama, vLLM).
-              Only short sequences of images are sent, and only when a rule asks for it.
+              FrameSense asks a vision-language model (Qwen3-VL) through an OpenAI-compatible API. The model runs
+              on this machine with Ollama, or on your own cloud GPU with Modal. Only short sequences of images
+              are sent to it, and only when a rule asks for it.
             </Typography>
             <TextField label="API address" value={cfg.base_url} onChange={(e) => setCfg({ ...cfg, base_url: e.target.value })}
-              placeholder="https://openrouter.ai/api/v1" fullWidth disabled={cfg.env_only}
+              placeholder="http://localhost:11434/v1" fullWidth disabled={cfg.env_only}
               helperText="Must end with /v1. Leave empty to switch the AI analysis off." />
             <TextField label="Model" value={cfg.model} disabled={cfg.env_only} onChange={(e) => setCfg({ ...cfg, model: e.target.value })} />
             <TextField label="API key" type="password" value={key} onChange={(e) => setKey(e.target.value)}
@@ -75,7 +75,8 @@ export default function AISettings({ notify }) {
             <Typography fontWeight={600} gutterBottom>Computer vision</Typography>
             <Typography variant="body2">
               Model {info.model} · running on {info.device === 'cpu' ? 'CPU' : `GPU (${info.device})`} ·
-              {' '}{info.analysis_fps} frames analysed per second and per camera.
+              {' '}live cameras analysed at {info.analysis_fps} frames per second, uploaded videos frame by frame ·
+              {' '}{info.ai_parallel} AI requests at the same time.
             </Typography>
             <Typography variant="body2" color="text.secondary" mt={1}>
               Application version: {info.version || '1'}

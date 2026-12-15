@@ -4,7 +4,7 @@ from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-APP_VERSION = "3"   # shown in the interface; see "Versions and rollback" in the README
+APP_VERSION = "4"   # shown in the interface; see "Versions and rollback" in the README
 
 
 class Settings(BaseSettings):
@@ -14,8 +14,10 @@ class Settings(BaseSettings):
     yolo_model: str = "yolo11s.pt"           # person detector (yolo11m.pt is more reliable on hard CCTV views)
     pose_model: str = "yolo11n-pose.pt"      # only run on cameras that have a fall rule
     detect_imgsz: int = 640
-    device: str = "auto"            # auto | cpu | cuda | cuda:0
-    analysis_fps: float = 6.0       # frames analysed per second and per camera
+    device: str = "auto"            # auto (NVIDIA GPU, then Apple GPU, then CPU) | cpu | cuda | cuda:0 | mps
+    analysis_fps: float = 6.0       # live cameras: frames analysed per second and per camera
+    scan_fps: float = 0.0           # uploaded videos: frames per second of video to scan; 0 = every frame
+    ai_parallel: int = 4            # AI requests running at the same time
     detect_conf: float = 0.25
     clip_seconds: float = 10.0      # length of the video extract saved with an alert
     live_width: int = 960           # width of the annotated live view

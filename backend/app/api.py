@@ -64,7 +64,7 @@ def status() -> dict:
     from .vision import resolve_device
 
     return {"version": APP_VERSION, "device": resolve_device(), "model": settings.yolo_model,
-            "analysis_fps": settings.analysis_fps,
+            "analysis_fps": settings.analysis_fps, "ai_parallel": settings.ai_parallel,
             "ai_configured": ai_gateway.ai_configured(), "cameras": manager.status()}
 
 
@@ -130,7 +130,7 @@ def upload_video(name: str = Form(...), file: UploadFile = File(...)) -> dict:
         path.unlink(missing_ok=True)
         raise HTTPException(400, "This video cannot be read")
     # A recorded video waits for the user: zones and rules can be prepared on its first frame,
-    # and the analysis starts from the first second when they press Start. It plays once.
+    # and the scan starts from the first frame when they press Start. It is scanned once.
     cam = Camera(name=name, kind="file", source=str(path), enabled=False, loop=False)
     with session() as s:
         s.add(cam)

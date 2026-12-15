@@ -45,7 +45,7 @@ function AddDialog({ open, onClose, onDone, notify, reload, droppedFile }) {
       setProgress(0)
       try { await api.upload('/cameras/upload', form, setProgress) } finally { setProgress(null) }
     }
-    notify(mode === 0 ? 'Camera added, analysis started' : 'Video added. Draw zones and rules, then press Start.')
+    notify(mode === 0 ? 'Camera added, analysis started' : 'Video added. Draw zones and rules, then start the scan.')
     setName(''); setUrl(''); setFile(null); setProbe(null)
     onDone()
   })
@@ -270,7 +270,7 @@ export default function Cameras({ cameras, live, loadCameras, notify, droppedFil
                   {cam.enabled && stat?.detail && <Typography variant="body2" color="warning.main">{stat.detail}</Typography>}
                   {state === 'ready' && (
                     <Typography variant="body2" color="info.main">
-                      Waiting for you: draw the zones, activate the rules, then press Start. The video will be analysed from its first second.
+                      Waiting for you: draw the zones, activate the rules, then start the scan. The whole video is scanned from its first frame, as fast as this machine allows.
                     </Typography>
                   )}
                   <Typography variant="body2" mt={1}>
@@ -281,13 +281,10 @@ export default function Cameras({ cameras, live, loadCameras, notify, droppedFil
                   {isFile ? (
                     <>
                       <Button variant={cam.enabled ? 'text' : 'contained'} onClick={() => run(cam, 'start')}>
-                        {cam.enabled ? 'Restart from the beginning' : state === 'finished' ? 'Play again' : 'Start analysis'}
+                        {cam.enabled ? 'Restart the scan' : state === 'ready' ? 'Start the scan' : 'Scan again'}
                       </Button>
                       {cam.enabled && <Button color="inherit" onClick={() => run(cam, 'stop')}>Stop</Button>}
                       <Box flexGrow={1} />
-                      <FormControlLabel label="Loop"
-                        control={<Switch checked={cam.loop} disabled={cam.enabled}
-                          onChange={(e) => patch(cam, { loop: e.target.checked })} />} />
                     </>
                   ) : (
                     <FormControlLabel sx={{ ml: 0.5, flexGrow: 1 }} label="Analysis on"

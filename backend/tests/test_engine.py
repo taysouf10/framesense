@@ -12,6 +12,39 @@ def engine_for(use_case: str, **params) -> RuleEngine:
     return eng
 
 
+def vol01(mode, parallel=4):
+    """VOL-01 as the pipeline loads it for an uploaded video ("scan") or a camera ("live")."""
+    from app.rules.presets import apply_current_tuning
+    eng = RuleEngine()
+    definition = apply_current_tuning("VOL-01", build_preset("VOL-01", ZONES, {}), mode=mode, parallel=parallel)
+    eng.set_rules([ActiveRule(1, "VOL-01", "VOL-01", definition)])
+    return eng
+
+
+def feed(eng, timeline, dt=0.1, answer=lambda c: False):
+    """timeline: function t -> list of person ids in the aisle. Returns the clips asked, answered at once."""
+    asked = []
+    t = 0.0
+    while timeline(t) is not None:
+        for c in eng.evaluate(Observation(round(t, 3), [PersonObs(i, {"rayon"}) for i in timeline(t)])):
+            asked.append(c)
+            eng.vlm_result(1, answer(c), c.t, c.subject)
+        t += dt
+    return asked
+
+
+def covered(clips, tid):
+    """Union of the time ranges examined for one person, as a sorted list of (start, end)."""
+    spans = sorted((c.t - c.window_s, c.t) for c in clips if c.subject == tid)
+    merged = []
+    for a, b in spans:
+        if merged and a <= merged[-1][1] + 1e-6:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    return merged
+
+
 def run(eng, frames, dt=0.5):
     """frames: list of (persons, zone_diff). Returns [(t, candidate), ...]."""
     out = []
@@ -80,24 +113,10 @@ def test_sec01_fall_needs_two_seconds_and_asks_the_ai():
     assert fired[0][1].needs_vlm and fired[0][1].subject == 3
 
 
-def test_vol01_negative_ai_answer_is_rechecked_then_positive_fires_once():
-    eng = engine_for("VOL-01")
-    frame = (people(1, "rayon"), {})
-    obs = lambda t: Observation(t, *frame)  # noqa: E731
-    cands = [c for t in range(0, 5) for c in eng.evaluate(obs(t))]
-    assert len(cands) == 1 and cands[0].t == 4 and cands[0].needs_vlm
-    assert eng.evaluate(obs(5)) == []                  # analysis still running
-    eng.vlm_result(1, False, 4)
-    assert eng.evaluate(obs(6)) == []                  # recheck_s = 3 not elapsed
-    again = eng.evaluate(obs(10))
-    assert len(again) == 1
-    eng.vlm_result(1, True, 10, again[0].subject)
-    assert all(eng.evaluate(obs(t)) == [] for t in range(11, 200))  # an alerted person is not examined again
-
 
 def test_vol01_requires_ai_and_human_review():
     d = build_preset("VOL-01", ZONES, {})
-    assert d.requires_review and d.vlm.required
+    assert d.requires_review and d.vlm.required and d.vlm.windowed
     zones = [{"name": "rayon"}]
     assert not validate_rule(d, zones, ai_configured=False)["valid"]
     assert validate_rule(d, zones, ai_configured=True)["valid"]
@@ -141,85 +160,10 @@ def test_unconfirmed_people_count_but_have_no_dwell_time():
     assert run(eng, [([PersonObs(-1, {"file"})], {})] * 60) == []
 
 
-def test_ai_requests_are_spaced_even_when_people_keep_changing():
-    eng = engine_for("VOL-01", min_presence_s=1)
-    asked = []
-    for i in range(0, 40):                       # a new track id every half second, as with unstable tracking
-        t = i * 0.5
-        persons = [PersonObs(100 + i // 3, {"rayon"}), PersonObs(200 + i // 3, {"rayon"})]
-        for c in eng.evaluate(Observation(t, persons)):
-            asked.append(t)
-            eng.vlm_result(1, False, t)
-    gaps = [b - a for a, b in zip(asked, asked[1:])]
-    assert asked and min(gaps) >= 1.5
 
 
-def test_vol01_v2_examines_each_person_every_three_seconds():
-    eng = engine_for("VOL-01", min_presence_s=1)
-    asked = {7: [], 8: []}
-    for i in range(0, 61):                       # two people stay 30 s in the aisle
-        t = i * 0.5
-        for c in eng.evaluate(Observation(t, [PersonObs(7, {"rayon"}), PersonObs(8, {"rayon"})])):
-            asked[c.subject].append(t)
-            eng.vlm_result(1, False, t)
-    for times in asked.values():
-        gaps = [b - a for a, b in zip(times, times[1:])]
-        assert len(times) >= 9 and max(gaps) <= 3.5     # windows of 4 s overlap: no moment is skipped
 
 
-def test_two_ai_requests_may_run_at_once_but_not_three():
-    eng = engine_for("VOL-01", min_presence_s=1)
-    people_in_aisle = [PersonObs(i, {"rayon"}) for i in (1, 2, 3)]
-    started = []
-    for i in range(0, 20):                       # the model never answers during these 10 s
-        started += eng.evaluate(Observation(i * 0.5, people_in_aisle))
-    assert len(started) == 2
-
-
-def test_preset_rules_follow_the_running_version_without_touching_stored_data():
-    from app.rules.presets import apply_current_tuning
-    from app.rules.schema import RuleDef
-
-    stored = {   # a VOL-01 rule exactly as version 1 saved it
-        "conditions": [{"metric": "max_dwell_s", "zone": "all screen", "op": ">=", "value": 1}],
-        "vlm": {"prompt": "ancienne question", "scope": "person", "frames": 6, "span_s": 4,
-                "min_confidence": 0.7, "required": True, "recheck_s": 6},
-        "cooldown_s": 60, "severity": "critical", "requires_review": True, "message": "m"}
-    before = repr(stored)
-    live = apply_current_tuning("VOL-01", RuleDef.model_validate(stored))
-    assert live.vlm.recheck_s == 3 and live.vlm.max_parallel == 2 and "plastic bag" in live.vlm.prompt
-    assert live.message.startswith("Suspicion: product placed")
-    assert live.conditions[0].zone == "all screen" and live.conditions[0].value == 1
-    assert repr(stored) == before
-    custom = apply_current_tuning("CUSTOM", RuleDef.model_validate(stored))
-    assert custom.vlm.prompt == "ancienne question" and custom.vlm.recheck_s == 6
-
-
-def test_after_an_alert_everyone_else_keeps_being_examined_without_any_pause():
-    eng = engine_for("VOL-01", min_presence_s=1)
-    thief, shopper = PersonObs(1, {"rayon"}), PersonObs(2, {"rayon"})
-    asked = []
-    for i in range(0, 241):                      # two minutes at 2 observations per second
-        t = i * 0.5
-        present = [thief, shopper] if t >= 5 else [thief]     # the second person arrives after 5 s
-        for c in eng.evaluate(Observation(t, present)):
-            asked.append((t, c.subject))
-            eng.vlm_result(1, c.subject == 1, t, c.subject)    # the model says yes for person 1 only
-    assert [s for _, s in asked].count(1) == 1                 # flagged once, never examined again
-    others = [t for t, s in asked if s == 2]
-    gaps = [b - a for a, b in zip(others, others[1:])]
-    assert others[0] <= 6.5 and max(gaps) <= 3.5               # no 60-second blind spot after the alert
-    assert len(others) >= 35
-
-
-def test_a_new_video_pass_forgets_who_was_flagged():
-    eng = engine_for("VOL-01", min_presence_s=1)
-    for t in (0, 1, 2):
-        for c in eng.evaluate(Observation(t, people(1, "rayon"))):
-            eng.vlm_result(1, True, t, c.subject)
-    assert all(eng.evaluate(Observation(t, people(1, "rayon"))) == [] for t in range(3, 30))
-    eng.reset()                                   # the video starts again: track ids restart from 1
-    assert any(eng.evaluate(Observation(t, people(1, "rayon"))) for t in range(30, 35))
 
 
 def test_scene_level_alerts_still_use_the_cooldown():
@@ -231,3 +175,93 @@ def test_scene_level_alerts_still_use_the_cooldown():
             fired.append(t)
             eng.vlm_result(1, True, t, c.subject)
     assert fired == [60.0, 660.0, 1260.0]          # one alert, then silent for the 600 s cooldown
+
+
+def test_scan_covers_every_moment_a_person_is_visible():
+    # one person visible from 2.0 s to 13.3 s of an uploaded video
+    clips = feed(vol01("scan"), lambda t: None if t > 20 else ([1] if 2.0 <= t <= 13.3 else []))
+    assert [round(c.t, 1) for c in clips] == [5.0, 8.0, 11.0, 13.3]       # back to back, then a last clip on leaving
+    (start, end), = covered(clips, 1)                                      # one unbroken stretch
+    assert start <= 2.0 and abs(end - 13.3) < 0.11
+    assert all(c.window_s <= 4.0 for c in clips)
+
+
+def test_scan_examines_someone_who_is_visible_for_only_a_moment():
+    clips = feed(vol01("scan"), lambda t: None if t > 10 else ([7] if 4.0 <= t <= 5.2 else []))
+    assert len(clips) == 1 and clips[0].subject == 7 and abs(clips[0].t - 5.2) < 0.11
+    assert clips[0].t - clips[0].window_s <= 4.0
+
+
+def test_scan_never_drops_a_clip_while_the_model_is_busy():
+    eng = vol01("scan")
+    asked = []
+    for i in range(0, 121):                       # 12 s, six people, the model answers nothing meanwhile
+        asked += eng.evaluate(Observation(i * 0.1, [PersonObs(k, {"rayon"}) for k in range(6)]))
+    assert len(asked) == 24 and eng.skipped() == 0    # 6 people x 4 clips, all handed to the queue
+
+
+def test_end_of_video_flushes_whoever_is_still_in_view():
+    eng = vol01("scan")
+    asked = []
+    for i in range(0, 46):                        # the video ends at 4.5 s with the person still there
+        for c in eng.evaluate(Observation(i * 0.1, [PersonObs(1, {"rayon"})])):
+            asked.append(c); eng.vlm_result(1, False, c.t, c.subject)
+    asked += eng.flush()
+    assert [round(c.t, 1) for c in asked] == [3.0, 4.5]
+    assert covered(asked, 1) == [(asked[0].t - asked[0].window_s, 4.5)]
+
+
+def test_live_checks_each_person_every_two_seconds():
+    clips = feed(vol01("live"), lambda t: None if t > 20 else [1, 2])
+    for tid in (1, 2):
+        times = [c.t for c in clips if c.subject == tid]
+        gaps = [round(b - a, 1) for a, b in zip(times, times[1:])]
+        assert round(times[0], 1) == 2.0 and set(gaps) == {2.0}
+        assert all(c.window_s == 3.0 for c in clips if c.subject == tid)
+
+
+def test_live_skips_instead_of_waiting_when_the_model_is_saturated():
+    eng = vol01("live", parallel=2)
+    asked = []
+    for i in range(0, 101):                       # 10 s, five people, the model never answers
+        asked += eng.evaluate(Observation(i * 0.1, [PersonObs(k, {"rayon"}) for k in range(5)]))
+    assert len(asked) == 2                         # two requests in flight, the stream goes on
+
+
+def test_a_flagged_person_is_left_alone_and_the_others_are_still_examined():
+    clips = feed(vol01("scan"), lambda t: None if t > 30 else [1, 2], answer=lambda c: c.subject == 1)
+    assert [c.subject for c in clips].count(1) == 1
+    others = [c.t for c in clips if c.subject == 2]
+    assert len(others) >= 9 and max(b - a for a, b in zip(others, others[1:])) <= 3.05
+
+
+def test_a_new_pass_forgets_who_was_flagged():
+    eng = vol01("scan")
+    first = feed(eng, lambda t: None if t > 8 else [1], answer=lambda c: True)
+    assert len(first) == 1
+    eng.reset()
+    again = []
+    for i in range(0, 60):
+        again += eng.evaluate(Observation(i * 0.1, [PersonObs(1, {"rayon"})]))
+    assert len(again) == 1
+
+
+def test_stored_rules_follow_the_running_version_and_are_not_modified():
+    from app.rules.presets import apply_current_tuning
+    from app.rules.schema import RuleDef
+
+    stored = {   # a VOL-01 rule exactly as version 1 saved it, with its minimum presence of 1 s
+        "conditions": [{"metric": "max_dwell_s", "zone": "all screen", "op": ">=", "value": 1}],
+        "vlm": {"prompt": "ancienne question", "scope": "person", "frames": 6, "span_s": 4,
+                "min_confidence": 0.7, "required": True, "recheck_s": 6},
+        "cooldown_s": 60, "severity": "critical", "requires_review": True, "message": "m"}
+    before = repr(stored)
+    scan = apply_current_tuning("VOL-01", RuleDef.model_validate(stored), mode="scan")
+    live = apply_current_tuning("VOL-01", RuleDef.model_validate(stored), mode="live", parallel=3)
+    assert scan.vlm.windowed and scan.vlm.recheck_s == 3 and scan.vlm.frames == 8 and "plastic bag" in scan.vlm.prompt
+    assert live.vlm.windowed and live.vlm.recheck_s == 2 and live.vlm.max_parallel == 3
+    assert scan.conditions[0].zone == "all screen" and scan.conditions[0].value == 0     # no minimum presence
+    assert scan.message.startswith("Suspicion: product placed")
+    assert repr(stored) == before
+    custom = apply_current_tuning("CUSTOM", RuleDef.model_validate(stored), mode="scan")
+    assert custom.vlm.prompt == "ancienne question" and custom.vlm.recheck_s == 6 and not custom.vlm.windowed

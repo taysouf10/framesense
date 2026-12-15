@@ -1,11 +1,11 @@
 import React, { useState } from 'react'
 import {
-  Alert as MuiAlert, Box, Button, Card, CardContent, Chip, Grid2 as Grid, List, ListItem, ListItemText,
-  Stack, Typography,
+  Alert as MuiAlert, Box, Button, Card, CardContent, Chip, Grid2 as Grid, LinearProgress, List, ListItem,
+  ListItemText, Stack, Typography,
 } from '@mui/material'
 import PlayIcon from '@mui/icons-material/PlayArrowRounded'
 import ReplayIcon from '@mui/icons-material/ReplayRounded'
-import { api, cameraState, SEVERITY, STATE_COLOR, STATE_LABEL, fmtTime } from '../api'
+import { api, cameraState, SEVERITY, STATE_COLOR, STATE_LABEL, fmtClock, fmtTime } from '../api'
 
 function Kpi({ label, value, color }) {
   return (
@@ -24,7 +24,8 @@ export function CameraCard({ camera, stat, onStart, onStop }) {
   const [stamp] = useState(Date.now())
   const state = cameraState(camera, stat)
   const isFile = camera.kind === 'file'
-  const live = stat && ['running', 'finished'].includes(stat.state) && state !== 'ready'
+  const live = stat && ['running', 'finishing', 'finished', 'error'].includes(stat.state) && state !== 'ready'
+  const busy = ['scanning', 'finishing', 'running'].includes(state)
   return (
     <Card variant="outlined">
       <Box sx={{ position: 'relative', bgcolor: '#111', aspectRatio: '16 / 9', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -36,16 +37,16 @@ export function CameraCard({ camera, stat, onStart, onStop }) {
         ) : (
           <Typography color="grey.500">{stat?.detail || STATE_LABEL[state]}</Typography>
         )}
-        {isFile && (state === 'ready' || state === 'finished') && (
+        {isFile && ['ready', 'finished', 'error'].includes(state) && (
           <Stack alignItems="center" spacing={1}
-            sx={{ position: 'absolute', inset: 0, justifyContent: 'center', bgcolor: state === 'finished' ? 'rgba(0,0,0,0.45)' : 'transparent', px: 2 }}>
+            sx={{ position: 'absolute', inset: 0, justifyContent: 'center', bgcolor: state === 'ready' ? 'transparent' : 'rgba(0,0,0,0.45)', px: 2 }}>
             <Button variant="contained" size="large" onClick={() => onStart(camera)}
-              startIcon={state === 'finished' ? <ReplayIcon /> : <PlayIcon />}>
-              {state === 'finished' ? 'Play again from the start' : 'Start analysis'}
+              startIcon={state === 'ready' ? <PlayIcon /> : <ReplayIcon />}>
+              {state === 'ready' ? 'Start the scan' : 'Scan again from the start'}
             </Button>
             {state === 'ready' && (
               <Typography variant="body2" color="#fff" textAlign="center" sx={{ textShadow: '0 1px 3px #000' }}>
-                Draw the zones and activate the rules first. The video starts at its first second.
+                Draw the zones and activate the rules first. The whole video is then scanned from its first frame.
               </Typography>
             )}
           </Stack>
@@ -56,7 +57,7 @@ export function CameraCard({ camera, stat, onStart, onStop }) {
           <Typography fontWeight={600} sx={{ flexGrow: 1 }}>{camera.name}</Typography>
           <Chip size="small" label={STATE_LABEL[state]} color={STATE_COLOR[state]} />
           {live && <Chip size="small" variant="outlined" label={`${stat.persons} ${stat.persons === 1 ? 'person' : 'people'}`} />}
-          {live && state === 'running' && <Chip size="small" variant="outlined" label={`${stat.fps} frames/s`} />}
+          {live && busy && <Chip size="small" variant="outlined" label={`${stat.fps} frames/s`} />}
           {isFile && camera.enabled && (
             <>
               <Button size="small" onClick={() => onStart(camera)}>Restart</Button>
@@ -71,8 +72,27 @@ export function CameraCard({ camera, stat, onStart, onStop }) {
             ))}
           </Stack>
         )}
-        {state === 'running' && stat?.detail && (
-          <Typography variant="caption" color="warning.main">{stat.detail}</Typography>
+        {isFile && stat && (state === 'scanning' || state === 'finishing') && (
+          <Box mt={1}>
+            <LinearProgress variant={stat.progress == null || state === 'finishing' ? 'indeterminate' : 'determinate'}
+              value={(stat.progress || 0) * 100} />
+            <Typography variant="caption" color="text.secondary">
+              {state === 'finishing' ? 'Video read to the end' : `${Math.round((stat.progress || 0) * 100)}% of the video (${fmtClock(stat.t)})`}
+              {stat.speed ? ` · ${stat.speed}× real time` : ''}
+              {` · AI checks: ${stat.ai_done} done, ${stat.ai_pending} waiting`}
+            </Typography>
+          </Box>
+        )}
+        {!isFile && live && busy && stat.ai_done + stat.ai_skipped > 0 && (
+          <Typography variant="caption" color="text.secondary" display="block" mt={0.5}>
+            AI checks: {stat.ai_done} done{stat.ai_skipped ? `, ${stat.ai_skipped} skipped because the model was busy` : ''}
+          </Typography>
+        )}
+        {stat?.detail && state !== 'ready' && (
+          <Typography variant="caption" display="block" mt={0.5}
+            color={state === 'error' ? 'error.main' : state === 'finished' ? 'text.secondary' : 'warning.main'}>
+            {stat.detail}
+          </Typography>
         )}
       </CardContent>
     </Card>
@@ -82,7 +102,7 @@ export function CameraCard({ camera, stat, onStart, onStop }) {
 export default function Dashboard({ cameras, alerts, live, goTo, loadCameras, notify }) {
   const today = new Date().toDateString()
   const todays = alerts.filter((a) => new Date(a.created_at).toDateString() === today)
-  const running = cameras.filter((c) => c.enabled && live.stats[c.id]?.state === 'running').length
+  const running = cameras.filter((c) => c.enabled && ['running', 'finishing'].includes(live.stats[c.id]?.state)).length
   const run = (action) => async (cam) => {
     try { await api.post(`/cameras/${cam.id}/${action}`); loadCameras() } catch (e) { notify(e.message, 'error') }
   }
@@ -146,7 +166,11 @@ export default function Dashboard({ cameras, alerts, live, goTo, loadCameras, no
                           <Chip size="small" variant="outlined" label={c.use_case} />
                           <Chip size="small" color={c.error ? 'default' : c.positive ? 'error' : 'success'}
                             label={c.error ? 'Failed' : c.positive ? 'Detected' : 'Nothing to report'} />
-                          {!c.error && <Typography variant="caption">{Math.round(c.confidence * 100)}% · {c.latency_s} s</Typography>}
+                          {!c.error && (
+                            <Typography variant="caption">
+                              {c.video_time != null ? `at ${fmtClock(c.video_time)} · ` : ''}{Math.round(c.confidence * 100)}% · {c.latency_s} s
+                            </Typography>
+                          )}
                         </Stack>}
                         secondary={c.error || c.explanation}
                       />

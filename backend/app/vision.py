@@ -31,9 +31,13 @@ def resolve_device() -> str:
     try:
         import torch
 
-        return "cuda" if torch.cuda.is_available() else "cpu"
+        if torch.cuda.is_available():
+            return "cuda"
+        if torch.backends.mps.is_available():    # Apple Silicon GPU
+            return "mps"
     except Exception:
-        return "cpu"
+        pass
+    return "cpu"
 
 
 def is_fallen(box: tuple[float, float, float, float], kpts: np.ndarray | None) -> bool:
@@ -96,9 +100,9 @@ class Detector:
         """Forget tracks (new video, loop restart)."""
         self.tracker = self._new_tracker()
 
-    def _predict(self, model, frame):
+    def _predict(self, model, frame, device: str | None = None):
         return model.predict(frame, classes=[0], conf=settings.detect_conf, imgsz=settings.detect_imgsz,
-                             device=self.device, verbose=False)[0]
+                             device=device or self.device, verbose=False)[0]
 
     def _pose_keypoints(self, frame: np.ndarray, boxes: np.ndarray) -> list[np.ndarray | None]:
         """Run the pose model and attach its keypoints to the detector's boxes by overlap."""
@@ -107,7 +111,8 @@ class Detector:
 
             with _load_lock:
                 self.pose = YOLO(settings.pose_model)
-        r = self._predict(self.pose, frame)
+        # pose models are unreliable on the Apple GPU: that small model runs on the CPU there
+        r = self._predict(self.pose, frame, "cpu" if self.device == "mps" else None)
         if r.keypoints is None or len(r.boxes) == 0:
             return [None] * len(boxes)
         pose_boxes, kpts = r.boxes.xyxy.cpu().numpy(), r.keypoints.data.cpu().numpy()

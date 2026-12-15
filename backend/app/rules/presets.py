@@ -33,7 +33,7 @@ PRESETS: dict[str, dict] = {
         "domain": "Theft suspicion",
         "description": "AI analysis of each person standing in front of a shelf. Human review is mandatory.",
         "zones": [{"role": "shelf", "label": "Aisle in front of the shelf", "anchor": "feet"}],
-        "params": {"min_presence_s": 4},
+        "params": {},
     },
     "SEC-01": {
         "name": "Person falling",
@@ -49,6 +49,17 @@ PRESETS: dict[str, dict] = {
         "zones": [{"role": "slot", "label": "Product slot", "anchor": "center"}],
         "params": {"min_change": 0.3, "duration_s": 60},
     },
+}
+
+
+# How often each person is examined for VOL-01, by kind of source.
+#   live: a camera. One clip of the last 3 s per person every 2 s; if the model is busy the person is
+#         looked at on a later frame, because a live stream cannot wait.
+#   scan: an uploaded video. Back-to-back 3 s clips of each person (4 s with the overlap), nothing is
+#         dropped: the scan waits for the model instead.
+VOL01_PACING = {
+    "live": {"recheck_s": 2.0, "span_s": 3.0, "frames": 6, "min_interval_s": 0.0, "max_parallel": 4},
+    "scan": {"recheck_s": 3.0, "span_s": 4.0, "frames": 8, "min_interval_s": 0.0, "max_parallel": 64},
 }
 
 
@@ -76,18 +87,15 @@ def build_preset(use_case: str, zones: dict[str, str], params: dict) -> RuleDef:
             message="A customer has been waiting in the queue longer than the limit.")
     if use_case == "VOL-01":
         return RuleDef(
-            conditions=[Condition(metric="max_dwell_s", zone=z("shelf"), op=">=", value=p["min_presence_s"])],
+            # everyone tracked in the zone is examined, from the moment they appear
+            conditions=[Condition(metric="max_dwell_s", zone=z("shelf"), op=">=", value=0)],
             vlm=VlmStep(
                 prompt=("These consecutive images show one person in a store aisle. "
                         "Does the person put a product from the shelf into a pocket of their clothing, "
                         "or into a bag they carry or brought with them (handbag, backpack, plastic bag, "
                         "carrier bag, tote bag), rather than into a store basket or trolley? "
                         "Answer detected=true only if the gesture is clearly visible."),
-                # Each person is re-examined every 3 s with overlapping 4 s windows, and two requests may
-                # run at once so the pace does not depend on the model's latency. A person who has been
-                # flagged is not examined again (see RuleEngine); everyone else keeps being examined.
-                scope="person", frames=6, span_s=4, min_confidence=0.7, required=True,
-                recheck_s=3, min_interval_s=1.5, max_parallel=2),
+                scope="person", min_confidence=0.7, required=True, windowed=True, **VOL01_PACING["live"]),
             cooldown_s=60, severity="critical", requires_review=True,
             message="Suspicion: product placed in a pocket or personal bag. To be verified by an operator.")
     if use_case == "SEC-01":
@@ -114,16 +122,20 @@ def build_preset(use_case: str, zones: dict[str, str], params: dict) -> RuleDef:
 
 
 # Settings that belong to the application version rather than to an individual rule.
-_AI_TUNING = ("prompt", "frames", "span_s", "min_confidence", "required", "recheck_s", "min_interval_s", "max_parallel")
+_AI_TUNING = ("prompt", "frames", "span_s", "min_confidence", "required", "recheck_s", "min_interval_s",
+              "max_parallel", "windowed")
 
 
-def apply_current_tuning(use_case: str, definition: RuleDef) -> RuleDef:
+def apply_current_tuning(use_case: str, definition: RuleDef, mode: str = "live", parallel: int = 4) -> RuleDef:
     """Give a rule created from a preset the wording and AI settings of the version that is running.
 
     The stored rule is never modified: zones and thresholds stay the user's, while the alert text,
     the question asked to the model and its pacing come from the code. Deploying an earlier version
     therefore brings back exactly its behaviour, and a newer version improves existing rules
     without anyone having to recreate them.
+
+    `mode` is "scan" for an uploaded video and "live" for a camera; `parallel` is how many AI
+    requests the installation runs at once.
     """
     if use_case not in PRESETS:
         return definition
@@ -131,7 +143,15 @@ def apply_current_tuning(use_case: str, definition: RuleDef) -> RuleDef:
     reference = build_preset(use_case, placeholder, {})
     update: dict = {"message": reference.message}
     if definition.vlm is not None and reference.vlm is not None:
-        update["vlm"] = definition.vlm.model_copy(update={k: getattr(reference.vlm, k) for k in _AI_TUNING})
+        tuning = {k: getattr(reference.vlm, k) for k in _AI_TUNING}
+        if use_case == "VOL-01":
+            tuning.update(VOL01_PACING[mode])
+            if mode == "live":
+                tuning["max_parallel"] = max(parallel, 1)
+            # no minimum presence any more: a person is examined from the moment they appear
+            update["conditions"] = [c.model_copy(update={"value": 0, "op": ">="}) if c.metric == "max_dwell_s" else c
+                                    for c in definition.conditions]
+        update["vlm"] = definition.vlm.model_copy(update=tuning)
     return definition.model_copy(update=update)
 
 
