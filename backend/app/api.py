@@ -55,7 +55,14 @@ def _camera_out(cam: Camera) -> dict:
     # never send stream credentials back to the browser
     data["source"] = re.sub(r"//[^/@]+@", "//***@", cam.source) if cam.kind != "file" else cam.source.split("/")[-1]
     data["references"] = [z["name"] for z in cam.zones or [] if ref_path(cam.id, z["name"]).exists()]
+    data["rules"] = _active_rules(cam.id)        # what a scan of this source will look for
     return data
+
+
+def _active_rules(cam_id: int) -> list[dict]:
+    with session() as s:
+        rows = s.exec(select(Rule).where(Rule.camera_id == cam_id, Rule.enabled == True)).all()  # noqa: E712
+    return [{"id": r.id, "use_case": r.use_case, "name": preset_name(r.use_case, r.name)} for r in rows]
 
 
 # ---------------------------------------------------------------- status
@@ -149,12 +156,58 @@ def start_camera(cam_id: int) -> dict:
         cam = s.get(Camera, cam_id)
         if not cam:
             raise HTTPException(404, "Camera not found")
+        if cam.kind == "file" and not _active_rules(cam_id):
+            # scanning without a rule finds nothing and would report "0 alerts" as if all were well
+            raise HTTPException(409, "No rule is active on this video, so a scan would detect nothing. "
+                                     "Activate a use case first (Rules tab).")
         cam.enabled = True
         s.add(cam)
         s.commit()
         s.refresh(cam)
     manager.start(cam)
     _changed("cameras")
+    return _camera_out(cam)
+
+
+class QuickRuleIn(BaseModel):
+    use_case: str = "VOL-01"
+
+
+@router.post("/cameras/{cam_id}/quick-rule")
+def quick_rule(cam_id: int, body: QuickRuleIn) -> dict:
+    """One click instead of zone + rule: watch the whole image (or the only zone drawn) for a use case."""
+    if body.use_case != "VOL-01":
+        raise HTTPException(400, "Only shoplifting detection can be activated in one click")
+    with session() as s:
+        cam = s.get(Camera, cam_id)
+        if not cam:
+            raise HTTPException(404, "Camera not found")
+        existing = s.exec(select(Rule).where(Rule.camera_id == cam_id, Rule.use_case == body.use_case)).first()
+        if existing:
+            existing.enabled = True
+            s.add(existing)
+            s.commit()
+        else:
+            zones = list(cam.zones or [])
+            if len(zones) > 1:
+                raise HTTPException(409, "This video has several zones: choose the one to watch in the Rules tab.")
+            if not zones:
+                # everyone on screen counts: a person is in the zone when the middle of their body is
+                zones = [{"name": "Whole image", "anchor": "center",
+                          "points": [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]}]
+                cam.zones = zones
+                s.add(cam)
+            definition = build_preset(body.use_case, {"shelf": zones[0]["name"]}, {})
+            s.add(Rule(name=PRESETS[body.use_case]["name"], camera_id=cam_id, use_case=body.use_case,
+                       enabled=True, definition=definition.model_dump()))
+            s.commit()
+        s.refresh(cam)
+    worker = manager.get(cam_id)
+    if worker:
+        worker.set_zones(cam.zones or [])
+    manager.reload_rules(cam_id)
+    _changed("cameras")
+    _changed("rules")
     return _camera_out(cam)
 
 

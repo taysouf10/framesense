@@ -270,7 +270,9 @@ export default function Cameras({ cameras, live, loadCameras, notify, droppedFil
                   {cam.enabled && stat?.detail && <Typography variant="body2" color="warning.main">{stat.detail}</Typography>}
                   {state === 'ready' && (
                     <Typography variant="body2" color="info.main">
-                      Waiting for you: draw the zones, activate the rules, then start the scan. The whole video is scanned from its first frame, as fast as this machine allows.
+                      {(cam.rules || []).length
+                        ? `Ready: the scan looks for ${cam.rules.map((r) => r.name).join(', ')}. The whole video is scanned from its first frame.`
+                        : 'No rule is active on this video yet. Activate a use case in the Rules tab (or press "Scan for shoplifting" on the dashboard), then start the scan.'}
                     </Typography>
                   )}
                   <Typography variant="body2" mt={1}>

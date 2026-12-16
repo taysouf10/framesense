@@ -100,7 +100,7 @@ function App() {
     } else if (m.type === 'changed' || m.type === 'resync') {
       // Shared data was edited (possibly from another device) or events may have been missed: reload it.
       const all = m.type === 'resync'
-      if (all || m.scope === 'cameras') loadCameras()
+      if (all || m.scope === 'cameras' || m.scope === 'rules') loadCameras()   // a camera lists its active rules
       if (all || m.scope === 'alerts') loadAlerts()
       if (all || m.scope === 'rules') setRulesVersion((v) => v + 1)
     }

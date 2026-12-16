@@ -20,12 +20,13 @@ function Kpi({ label, value, color }) {
 
 const fill = { width: '100%', height: '100%', objectFit: 'contain' }
 
-export function CameraCard({ camera, stat, engine, onStart, onStop }) {
+export function CameraCard({ camera, stat, engine, onStart, onStop, onQuick, goTo }) {
   const [stamp] = useState(Date.now())
   const state = cameraState(camera, stat)
   const isFile = camera.kind === 'file'
   const live = stat && ['running', 'finishing', 'finished', 'error'].includes(stat.state) && state !== 'ready'
   const busy = ['scanning', 'finishing', 'running'].includes(state)
+  const rules = camera.rules || []
   return (
     <Card variant="outlined">
       <Box sx={{ position: 'relative', bgcolor: '#111', aspectRatio: '16 / 9', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -52,14 +53,28 @@ export function CameraCard({ camera, stat, engine, onStart, onStop }) {
         {isFile && ['ready', 'finished', 'error'].includes(state) && (
           <Stack alignItems="center" spacing={1}
             sx={{ position: 'absolute', inset: 0, justifyContent: 'center', bgcolor: state === 'ready' ? 'transparent' : 'rgba(0,0,0,0.45)', px: 2 }}>
-            <Button variant="contained" size="large" onClick={() => onStart(camera)}
-              startIcon={state === 'ready' ? <PlayIcon /> : <ReplayIcon />}>
-              {state === 'ready' ? 'Start the scan' : 'Scan again from the start'}
-            </Button>
-            {state === 'ready' && (
-              <Typography variant="body2" color="#fff" textAlign="center" sx={{ textShadow: '0 1px 3px #000' }}>
-                Draw the zones and activate the rules first. The whole video is then scanned from its first frame.
-              </Typography>
+            {rules.length === 0 ? (
+              <>
+                <Typography variant="body1" color="#fff" textAlign="center" fontWeight={600} sx={{ textShadow: '0 1px 3px #000' }}>
+                  Nothing to look for yet: no rule is active on this video.
+                </Typography>
+                <Button variant="contained" size="large" onClick={() => onQuick(camera)} startIcon={<PlayIcon />}>
+                  Scan for shoplifting
+                </Button>
+                <Button size="small" onClick={() => goTo(2)} sx={{ color: '#fff' }}>Choose other use cases or zones</Button>
+              </>
+            ) : (
+              <>
+                <Button variant="contained" size="large" onClick={() => onStart(camera)}
+                  startIcon={state === 'ready' ? <PlayIcon /> : <ReplayIcon />}>
+                  {state === 'ready' ? 'Start the scan' : 'Scan again from the start'}
+                </Button>
+                {state === 'ready' && (
+                  <Typography variant="body2" color="#fff" textAlign="center" sx={{ textShadow: '0 1px 3px #000' }}>
+                    Looks for: {rules.map((r) => r.name).join(', ')}. The whole video is scanned from its first frame.
+                  </Typography>
+                )}
+              </>
             )}
           </Stack>
         )}
@@ -118,6 +133,14 @@ export default function Dashboard({ cameras, alerts, live, goTo, loadCameras, no
   const run = (action) => async (cam) => {
     try { await api.post(`/cameras/${cam.id}/${action}`); loadCameras() } catch (e) { notify(e.message, 'error') }
   }
+  // one click: watch the whole image (or the only zone drawn) for shoplifting, then start the scan
+  const quick = async (cam) => {
+    try {
+      await api.post(`/cameras/${cam.id}/quick-rule`, { use_case: 'VOL-01' })
+      await api.post(`/cameras/${cam.id}/start`)
+      loadCameras()
+    } catch (e) { notify(e.message, 'error'); loadCameras() }
+  }
 
   return (
     <Stack spacing={2}>
@@ -137,7 +160,7 @@ export default function Dashboard({ cameras, alerts, live, goTo, loadCameras, no
           <Grid container spacing={2}>
             {cameras.map((c) => (
               <Grid key={c.id} size={{ xs: 12, md: cameras.length > 1 ? 6 : 12 }}>
-                <CameraCard camera={c} stat={live.stats[c.id]} engine={live.engine} onStart={run('start')} onStop={run('stop')} />
+                <CameraCard camera={c} stat={live.stats[c.id]} engine={live.engine} onStart={run('start')} onStop={run('stop')} onQuick={quick} goTo={goTo} />
               </Grid>
             ))}
           </Grid>
