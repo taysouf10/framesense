@@ -4,7 +4,7 @@ import {
   Alert as MuiAlert, AppBar, Badge, Box, Button, Card, CardContent, Chip, Container, CssBaseline, Snackbar,
   Stack, Tab, Tabs, TextField, ThemeProvider, Toolbar, Typography, createTheme,
 } from '@mui/material'
-import { api, isVideo, useLive } from './api'
+import { api, ENGINE_COLOR, ENGINE_LABEL, isVideo, useLive } from './api'
 import Dashboard from './pages/Dashboard'
 import Cameras from './pages/Cameras'
 import Rules from './pages/Rules'
@@ -123,8 +123,15 @@ function App() {
               <Tab key={t} label={i === 3 ? <Badge badgeContent={pending} color="error" max={99}>{t}&nbsp;&nbsp;</Badge> : t} />
             ))}
           </Tabs>
-          <Chip size="small" label={live.connected ? 'Live' : 'Offline'}
-            color={live.connected ? 'success' : 'default'} />
+          <Stack direction="row" spacing={1} alignItems="center">
+            {live.engine && live.engine.state !== 'off' && (
+              <Chip size="small" onClick={() => setTab(4)} color={ENGINE_COLOR[live.engine.state]}
+                label={`GPU: ${ENGINE_LABEL[live.engine.state].toLowerCase()}`}
+                sx={live.engine.state === 'asleep' ? { bgcolor: 'rgba(255,255,255,0.18)', color: '#fff' } : undefined} />
+            )}
+            <Chip size="small" label={live.connected ? 'Live' : 'Offline'}
+              color={live.connected ? 'success' : 'default'} />
+          </Stack>
         </Toolbar>
       </AppBar>
       <Container maxWidth="xl" sx={{ py: { xs: 2, md: 3 } }}>

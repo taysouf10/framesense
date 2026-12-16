@@ -31,7 +31,7 @@ async def _idle_watcher() -> None:
     last_seen = loop.time()
     while True:
         await asyncio.sleep(15)
-        if hub.clients:
+        if hub.clients or manager.scanning():     # a scan is finite: it is never cut short by a closed tab
             last_seen = loop.time()
         elif manager.workers and loop.time() - last_seen > settings.idle_pause_min * 60:
             log.info("no interface open for %s min: pausing analysis", settings.idle_pause_min)
@@ -42,6 +42,10 @@ async def _idle_watcher() -> None:
 async def lifespan(app: FastAPI):
     hub.loop = asyncio.get_running_loop()
     from .ai_gateway import ai_config
+    from .db import get_setting, set_setting
+    if "openrouter.ai" in (get_setting("ai").get("base_url") or ""):
+        set_setting("ai", {})      # settings saved for the hosted provider used before version 4
+        log.info("AI settings of the former hosted provider removed")
     cfg = ai_config()
     log.info("FrameSense version %s", APP_VERSION)
     log.info("AI engine: url=%s model=%s key=…%s (source: %s)", cfg["base_url"] or "-", cfg["model"],

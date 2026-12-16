@@ -9,7 +9,9 @@ from __future__ import annotations
 import base64
 import json
 import re
+import threading
 import time
+from urllib.parse import urlparse
 
 import cv2
 import httpx
@@ -17,6 +19,7 @@ import numpy as np
 
 from .config import settings
 from .db import get_setting
+from .hub import hub
 from .rules.schema import METRICS_HELP, RuleDef
 
 ANALYSIS_SYSTEM = (
@@ -50,6 +53,10 @@ class AIError(RuntimeError):
     pass
 
 
+class AIAnswerError(AIError):
+    """The model server answered, but not with something usable (no JSON, cut-off JSON)."""
+
+
 def ai_config() -> dict:
     """Environment defaults, overridden by what the user saved in the interface."""
     cfg = {"base_url": settings.vlm_base_url, "api_key": settings.vlm_api_key,
@@ -73,7 +80,7 @@ def extract_json(text: str) -> dict:
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
     start = text.find("{")
     if start < 0:
-        raise AIError(f"The model answered without JSON: {text[:200]}")
+        raise AIAnswerError(f"The model answered without JSON: {text[:200]}")
     depth, in_str, esc = 0, False, False
     for i in range(start, len(text)):
         ch = text[i]
@@ -91,8 +98,8 @@ def extract_json(text: str) -> dict:
                 try:
                     return json.loads(text[start:i + 1])
                 except json.JSONDecodeError as e:
-                    raise AIError(f"Invalid JSON in the model answer: {e}") from e
-    raise AIError("Incomplete JSON in the model answer")
+                    raise AIAnswerError(f"Invalid JSON in the model answer: {e}") from e
+    raise AIAnswerError("Incomplete JSON in the model answer")
 
 
 def _encode(image: np.ndarray, max_side: int = 768) -> str:
@@ -102,6 +109,194 @@ def _encode(image: np.ndarray, max_side: int = 768) -> str:
         image = cv2.resize(image, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
     ok, buf = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 85])
     return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode()
+
+
+# ---------------------------------------------------------------- is the model server awake?
+#
+# An on-demand GPU sleeps when nobody calls it and needs minutes to start again. Nothing tells us
+# from outside whether it is asleep (asking would wake it), so the state is deduced: it is "ready"
+# while its last answer is more recent than its idle time, and unknown ("asleep") otherwise.
+# wake() starts it, waits for the model to be loaded, then proves it with a real image request.
+
+_lock = threading.Lock()
+_wake_state: dict = {"phase": "idle", "started": 0.0, "message": "", "latency_s": None, "warning": ""}
+_wake_thread: threading.Thread | None = None
+_generation = 0          # bumped when the settings change: an older wake-up no longer counts
+_last_ok = 0.0           # time.monotonic() of the last answer from the model, 0 = none yet
+
+
+def _note_ok() -> None:
+    global _last_ok
+    _last_ok = time.monotonic()
+
+
+def invalidate() -> None:
+    """A request has just failed: stop assuming the model server is awake."""
+    global _last_ok
+    _last_ok = 0.0
+
+
+def engine_reset() -> None:
+    """The address, key or model changed: forget what was known about the previous server."""
+    global _generation, _last_ok
+    with _lock:
+        _generation += 1
+        _last_ok = 0.0
+        _wake_state.update(phase="idle", message="", latency_s=None, warning="")
+    hub.publish({"type": "ai_engine", **engine_status()})
+
+
+def engine_status() -> dict:
+    cfg = ai_config()
+    now = time.monotonic()
+    idle_s = max(settings.vlm_idle_min * 60, 60)
+    with _lock:
+        phase, started = _wake_state["phase"], _wake_state["started"]
+        out = {"message": _wake_state["message"], "latency_s": _wake_state["latency_s"],
+               "warning": _wake_state["warning"]}
+    warm = bool(_last_ok) and now - _last_ok < idle_s - 30
+    if not (cfg["enabled"] and cfg["base_url"]):
+        state = "off"
+    elif phase in ("waking", "testing"):
+        state = phase
+    elif warm:
+        state = "ready"
+    elif phase == "failed":
+        state = "failed"
+    else:
+        state = "asleep"
+    host = urlparse(cfg["base_url"]).hostname or ""
+    return {**out, "state": state, "idle_min": settings.vlm_idle_min, "model": cfg["model"],
+            "elapsed_s": round(now - started) if state in ("waking", "testing") else None,
+            "sleeps_in_s": round(idle_s - (now - _last_ok)) if state == "ready" else None,
+            "local": host in ("localhost", "127.0.0.1", "::1", "host.docker.internal")}
+
+
+def accepting() -> bool:
+    """False while a wake-up is in progress: requests sent now would only pile up behind it."""
+    with _lock:
+        return _wake_state["phase"] not in ("waking", "testing")
+
+
+def wake() -> dict:
+    """Start the model server if it is asleep and test it. Returns at once; progress is in engine_status()."""
+    global _wake_thread
+    if not ai_configured():
+        raise AIError("AI engine not configured")
+    with _lock:
+        if not (_wake_thread and _wake_thread.is_alive()):
+            _wake_state.update(phase="waking", started=time.monotonic(), latency_s=None, warning="",
+                               message="Wake-up call sent. Starting the GPU and loading the model")
+            _wake_thread = threading.Thread(target=_wake_job, args=(_generation,), name="ai-wake", daemon=True)
+            _wake_thread.start()
+    status = engine_status()
+    hub.publish({"type": "ai_engine", **status})
+    return status
+
+
+def ensure_ready(stop_event: threading.Event | None = None) -> tuple[bool, str]:
+    """Block until the model server has answered a test request. Returns (ready, reason if not)."""
+    state = engine_status()["state"]
+    if state == "ready":
+        return True, ""
+    if state == "off":
+        return False, "no AI engine is configured (see the AI engine tab)"
+    try:
+        wake()
+    except AIError as e:
+        return False, str(e)
+    while True:
+        status = engine_status()
+        if status["state"] == "ready":
+            return True, ""
+        if status["state"] not in ("waking", "testing"):
+            return False, status["message"] or "the AI engine did not start"
+        if stop_event is None:
+            time.sleep(0.5)
+        elif stop_event.wait(0.5):
+            return False, "stopped"
+
+
+def _test_image() -> np.ndarray:
+    image = np.full((360, 480, 3), 225, np.uint8)
+    cv2.circle(image, (240, 180), 110, (30, 30, 220), -1)      # a red disc on a light background
+    return image
+
+
+def _wake_job(generation: int) -> None:
+    def current() -> bool:
+        return generation == _generation
+
+    def report(**changes) -> None:
+        if not current():
+            return
+        with _lock:
+            _wake_state.update(changes)
+        hub.publish({"type": "ai_engine", **engine_status()})
+
+    cfg = ai_config()
+    headers = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg.get("api_key") else {}
+    local = engine_status()["local"]
+    deadline = time.monotonic() + settings.vlm_wake_timeout_s
+    refused = 0
+    try:
+        # 1. the server answers: on an on-demand GPU this is the cold start (machine, then model load)
+        while True:
+            if not current():
+                return
+            if time.monotonic() > deadline:
+                raise AIError(f"The GPU did not start within {settings.vlm_wake_timeout_s / 60:.0f} minutes. "
+                              "Check the logs of the model server.")
+            code, served = None, []
+            try:
+                with httpx.Client(timeout=httpx.Timeout(60, connect=10), follow_redirects=True) as client:
+                    r = client.get(f"{cfg['base_url']}/models", headers=headers)
+                code = r.status_code
+                if code == 200:
+                    try:
+                        served = [str(m.get("id")) for m in r.json().get("data", [])]
+                    except (ValueError, AttributeError):
+                        served = []
+            except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+                refused += 1
+                if local or refused >= 5:
+                    raise AIError("Nothing is listening at this address"
+                                  + (" (is Ollama running?)" if local else f": {e}")) from e
+            except httpx.HTTPError:
+                refused = 0          # the request was accepted and is waiting for the GPU: keep waiting
+            if code == 200:
+                break
+            if code in (401, 403):
+                raise AIError(f"The AI engine refused the key (HTTP {code}). Check the API key.")
+            if code == 404:
+                raise AIError("Nothing answers at this address (HTTP 404). Check that it ends with /v1 "
+                              "and that the model server is deployed.")
+            if code is not None and code < 500 and code not in (408, 425, 429):
+                raise AIError(f"Unexpected answer from the AI engine (HTTP {code}).")
+            report()                 # refreshes the elapsed time shown in the interface
+            time.sleep(3)
+        if served and not any(s == cfg["model"] or s.startswith(cfg["model"] + ":") for s in served):
+            raise AIError(f'The model "{cfg["model"]}" is not served at this address. '
+                          f'Available: {", ".join(served[:5])}.')
+
+        # 2. a real request with an image, twice: the first one after a start is slower than normal
+        report(phase="testing", message="The model is loaded. Analysing a test image")
+        question = "Is there a red circle in this image?"
+        analyze(question, [_test_image()], timeout=300)
+        result = analyze(question, [_test_image()], timeout=120)
+        warning = "" if result["detected"] else (
+            "The model answered but did not recognise the test image: check that it is a vision model.")
+        if current():
+            log_line = f"Ready: test image analysed in {result['latency_s']} s"
+            with _lock:
+                _wake_state.update(phase="idle", message=log_line, latency_s=result["latency_s"], warning=warning)
+            hub.publish({"type": "ai_engine", **engine_status()})
+    except AIError as e:
+        invalidate()
+        report(phase="failed", message=str(e))
+    except Exception as e:  # never leave the state stuck on "waking"
+        invalidate()
+        report(phase="failed", message=f"Unexpected error while waking the AI engine: {e}")
 
 
 def _chat(messages: list[dict], max_tokens: int = 400, timeout: float | None = None) -> tuple[str, float, str]:
@@ -124,15 +319,16 @@ def _chat(messages: list[dict], max_tokens: int = 400, timeout: float | None = N
         raise AIError(f"HTTP error {e.response.status_code} from the AI engine: {e.response.text[:200]}") from e
     except (httpx.HTTPError, KeyError, ValueError) as e:
         raise AIError(f"AI engine unreachable or unexpected answer: {e}") from e
+    _note_ok()
     return content, round(time.monotonic() - t0, 2), cfg["model"]
 
 
-def analyze(prompt: str, images: list[np.ndarray]) -> dict:
+def analyze(prompt: str, images: list[np.ndarray], timeout: float | None = None) -> dict:
     """Ask a closed question about one image or a short sequence. Returns normalised JSON."""
     content: list[dict] = [{"type": "text", "text": prompt}]
     content += [{"type": "image_url", "image_url": {"url": _encode(img)}} for img in images]
     text, latency, model = _chat([{"role": "system", "content": ANALYSIS_SYSTEM},
-                                  {"role": "user", "content": content}])
+                                  {"role": "user", "content": content}], timeout=timeout)
     data = extract_json(text)
     detected = data.get("detected")
     if isinstance(detected, str):

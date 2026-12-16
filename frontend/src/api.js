@@ -62,6 +62,7 @@ export function useLive(onEvent) {
   const [stats, setStats] = useState({})
   const [checks, setChecks] = useState([])
   const [connected, setConnected] = useState(false)
+  const [engine, setEngine] = useState(null)      // the AI model server: off, asleep, waking, testing, ready, failed
   const handler = useRef(onEvent)
   handler.current = onEvent
 
@@ -69,6 +70,7 @@ export function useLive(onEvent) {
     let ws, timer, ping, hideTimer, closed = false, parked = false
     const resync = () => {
       api.get('/status').then((s) => setStats(s.cameras)).catch(() => {})
+      api.get('/ai/status').then(setEngine).catch(() => {})
       handler.current?.({ type: 'resync' })
     }
     const connect = () => {
@@ -83,6 +85,7 @@ export function useLive(onEvent) {
         const m = JSON.parse(e.data)
         if (m.type === 'stats') setStats((s) => ({ ...s, [m.camera_id]: m }))
         else if (m.type === 'ai_check') setChecks((c) => [{ ...m, at: new Date() }, ...c].slice(0, 20))
+        else if (m.type === 'ai_engine') setEngine(m)
         else handler.current?.(m)
       }
       ws.onclose = () => {
@@ -115,7 +118,16 @@ export function useLive(onEvent) {
     }
   }, [])
 
-  return { stats, checks, connected }
+  // While the GPU starts, ask for its status every two seconds: the live channel only speaks when a
+  // step changes, and the pages show the time elapsed.
+  const starting = engine?.state === 'waking' || engine?.state === 'testing'
+  useEffect(() => {
+    if (!starting) return undefined
+    const poll = setInterval(() => api.get('/ai/status').then(setEngine).catch(() => {}), 2000)
+    return () => clearInterval(poll)
+  }, [starting])
+
+  return { stats, checks, connected, engine, setEngine }
 }
 
 export const VIDEO_EXT = ['mp4', 'mov', 'avi', 'mkv', 'webm']
@@ -125,11 +137,11 @@ export const SEVERITY = { info: 'info', warning: 'warning', critical: 'error' }
 export const STATE_LABEL = {
   starting: 'Starting', running: 'Analysing', reconnecting: 'Reconnecting',
   finished: 'Scan complete', stopped: 'Stopped', error: 'Error', ready: 'Ready to start',
-  scanning: 'Scanning', finishing: 'Finishing AI checks',
+  scanning: 'Scanning', finishing: 'Finishing AI checks', waking: 'Waking the GPU',
 }
 export const STATE_COLOR = {
   running: 'success', starting: 'default', reconnecting: 'warning',
-  finished: 'default', stopped: 'default', error: 'error', ready: 'info', scanning: 'success', finishing: 'success',
+  finished: 'default', stopped: 'default', error: 'error', ready: 'info', scanning: 'success', finishing: 'success', waking: 'warning',
 }
 /**
  * What a camera is doing. A recorded video that is not switched on is "ready": it waits for Start,
@@ -148,3 +160,11 @@ export const fmtClock = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.
 export const fmtTime = (iso) => new Date(iso).toLocaleString('en-GB', {
   day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
 })
+
+export const ENGINE_LABEL = {
+  off: 'Not configured', asleep: 'Asleep', waking: 'Waking up', testing: 'Testing', ready: 'Ready', failed: 'Failed',
+}
+export const ENGINE_COLOR = {
+  off: 'default', asleep: 'default', waking: 'warning', testing: 'warning', ready: 'success', failed: 'error',
+}
+export const minutes = (n) => `${n} minute${Number(n) === 1 ? '' : 's'}`

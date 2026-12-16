@@ -95,20 +95,30 @@ A paused instance sends nothing out, so hosts that sleep idle containers (Railwa
 can put it to sleep; the first page load after a sleep takes a few seconds. Leave it at `0`
 for a real deployment that must watch cameras around the clock.
 
-### Qwen3-VL on Modal (your own cloud GPU)
+### Qwen3-VL on Modal (your own cloud GPU, asleep until called)
 
 ```bash
-pip install modal && modal setup
-modal secret create framesense-vlm VLM_API_KEY=<long-random-key>
-modal deploy gpu/qwen_vlm.py
+./scripts/modal-deploy.sh
 ```
 
-Paste the printed URL followed by `/v1`, the model name `qwen-vl` and the key in the
-**AI engine** tab (or in `backend/.env`), then press "Test the connection". The first call starts
-the GPU and can take a few minutes; later calls take seconds, and the GPU stops after five idle
-minutes. Raise `FS_AI_PARALLEL` to 8 or more with this server. Without any AI engine the four
-non-theft cases still work (SEC-01 and RAY-01 alert without AI confirmation); VOL-01 stays
-inactive because it never alerts without the model.
+One command from a Mac or Linux terminal: it installs the Modal tool, signs you in (a browser
+window opens the first time), creates the access key, deploys `gpu/qwen_vlm.py` and prints the
+three values to paste in the **AI engine** tab (address, model `qwen-vl`, key).
+
+The GPU costs nothing while asleep. It starts on the first call, stops after five minutes without
+requests, and never runs more than one machine. In FrameSense:
+
+- **Wake GPU** (AI engine tab) starts it and shows the steps: wake-up call sent, GPU started and
+  model loaded, test image analysed. "Ready" means a real request with an image has just been
+  answered. A wake-up takes a few minutes; the very first one also downloads the model.
+- **Start the scan** on a video does the same by itself when the GPU is asleep: the card shows
+  "Waking the GPU", and the scan begins when the test has passed. If the GPU falls asleep or is
+  restarted in the middle of a long video, the scan wakes it again and carries on.
+- The chip at the top right shows the state at all times: asleep, waking up, ready.
+
+Raise `FS_AI_PARALLEL` to 8 or more with this server (it batches requests). Without any AI engine
+the four non-theft cases still work (SEC-01 and RAY-01 alert without AI confirmation); VOL-01 does
+not run, because it never alerts without the model.
 
 Any other OpenAI-compatible endpoint works the same way.
 
@@ -141,7 +151,7 @@ Settings are environment variables prefixed `FS_` (see `.env.example` and `backe
 | 1 | branch `release/v1` | Baseline. Shoplifting check: each person every 6 s, one AI request at a time. |
 | 2 | branch `release/v2` | Each person every 3 s, two AI requests at once, plastic bags and carrier bags count as personal bags. |
 | 3 | branch `release/v3` | A person who triggered an alert is no longer examined, everyone else is (no pause after an alert). Uploaded videos wait for Start and play once. Interface, alerts and AI answers in English. |
-| 4 | branch `release/v4` | Local AI model (Qwen3-VL 8B with Ollama on a Mac, or on Modal) instead of a hosted provider. Uploaded videos are scanned frame by frame at full speed with every moment of every person examined; live cameras are checked every 2 s. No minimum presence time. Parallel AI requests. Apple GPU support. |
+| 4 | branch `release/v4` | Local AI model (Qwen3-VL 8B with Ollama on a Mac, or on Modal) instead of a hosted provider. Uploaded videos are scanned frame by frame at full speed with every moment of every person examined; live cameras are checked every 2 s. No minimum presence time. Parallel AI requests. Apple GPU support. On-demand GPU: "Wake GPU" with a readiness test, scans wake it by themselves. |
 
 Rules created from a use case keep their zones and thresholds in the database, but their name, alert
 text, the question asked to the AI model and its pacing come from the running code. Nothing in the database changes

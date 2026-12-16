@@ -20,7 +20,7 @@ function Kpi({ label, value, color }) {
 
 const fill = { width: '100%', height: '100%', objectFit: 'contain' }
 
-export function CameraCard({ camera, stat, onStart, onStop }) {
+export function CameraCard({ camera, stat, engine, onStart, onStop }) {
   const [stamp] = useState(Date.now())
   const state = cameraState(camera, stat)
   const isFile = camera.kind === 'file'
@@ -31,11 +31,23 @@ export function CameraCard({ camera, stat, onStart, onStop }) {
       <Box sx={{ position: 'relative', bgcolor: '#111', aspectRatio: '16 / 9', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
         {live ? (
           <img src={`/api/cameras/${camera.id}/stream`} alt={`Live view of ${camera.name}`} style={fill} />
-        ) : state === 'ready' ? (
+        ) : state === 'ready' || state === 'waking' ? (
           <img src={`/api/cameras/${camera.id}/snapshot.jpg?raw=1&t=${stamp}`} alt={`First frame of ${camera.name}`}
-            style={{ ...fill, opacity: 0.55 }} />
+            style={{ ...fill, opacity: state === 'waking' ? 0.3 : 0.55 }} />
         ) : (
           <Typography color="grey.500">{stat?.detail || STATE_LABEL[state]}</Typography>
+        )}
+        {state === 'waking' && (
+          <Stack alignItems="center" spacing={1.5} sx={{ position: 'absolute', inset: 0, justifyContent: 'center', px: 3 }}>
+            <Typography variant="h6" color="#fff" textAlign="center">
+              {engine?.state === 'testing' ? 'Testing the GPU' : 'Waking the GPU'}
+              {engine?.elapsed_s != null ? ` · ${fmtClock(engine.elapsed_s)}` : ''}
+            </Typography>
+            <LinearProgress sx={{ width: '60%' }} />
+            <Typography variant="body2" color="#fff" textAlign="center">
+              It was asleep. The scan starts by itself as soon as the GPU has passed its test (a few minutes).
+            </Typography>
+          </Stack>
         )}
         {isFile && ['ready', 'finished', 'error'].includes(state) && (
           <Stack alignItems="center" spacing={1}
@@ -88,7 +100,7 @@ export function CameraCard({ camera, stat, onStart, onStop }) {
             AI checks: {stat.ai_done} done{stat.ai_skipped ? `, ${stat.ai_skipped} skipped because the model was busy` : ''}
           </Typography>
         )}
-        {stat?.detail && state !== 'ready' && (
+        {stat?.detail && state !== 'ready' && state !== 'waking' && (
           <Typography variant="caption" display="block" mt={0.5}
             color={state === 'error' ? 'error.main' : state === 'finished' ? 'text.secondary' : 'warning.main'}>
             {stat.detail}
@@ -125,7 +137,7 @@ export default function Dashboard({ cameras, alerts, live, goTo, loadCameras, no
           <Grid container spacing={2}>
             {cameras.map((c) => (
               <Grid key={c.id} size={{ xs: 12, md: cameras.length > 1 ? 6 : 12 }}>
-                <CameraCard camera={c} stat={live.stats[c.id]} onStart={run('start')} onStop={run('stop')} />
+                <CameraCard camera={c} stat={live.stats[c.id]} engine={live.engine} onStart={run('start')} onStop={run('stop')} />
               </Grid>
             ))}
           </Grid>

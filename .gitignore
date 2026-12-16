@@ -7,3 +7,5 @@ data/
 .env
 
 .venv/
+gpu/.modal-key
+.venv-modal/

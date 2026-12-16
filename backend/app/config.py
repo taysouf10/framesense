@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     analysis_fps: float = 6.0       # live cameras: frames analysed per second and per camera
     scan_fps: float = 0.0           # uploaded videos: frames per second of video to scan; 0 = every frame
     ai_parallel: int = 4            # AI requests running at the same time
+    vlm_idle_min: float = 5.0       # the model server goes back to sleep after this many idle minutes
+    vlm_wake_timeout_s: float = 900.0   # how long a wake-up may take before it is reported as failed
     detect_conf: float = 0.25
     clip_seconds: float = 10.0      # length of the video extract saved with an alert
     live_width: int = 960           # width of the annotated live view

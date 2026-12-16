@@ -6,6 +6,7 @@ import re
 import shutil
 import time
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from fastapi.responses import StreamingResponse
@@ -64,7 +65,7 @@ def status() -> dict:
     from .vision import resolve_device
 
     return {"version": APP_VERSION, "device": resolve_device(), "model": settings.yolo_model,
-            "analysis_fps": settings.analysis_fps, "ai_parallel": settings.ai_parallel,
+            "analysis_fps": settings.analysis_fps, "scan_fps": settings.scan_fps, "ai_parallel": settings.ai_parallel,
             "ai_configured": ai_gateway.ai_configured(), "cameras": manager.status()}
 
 
@@ -478,11 +479,32 @@ def put_ai_config(body: AIConfigIn) -> dict:
     if settings.ai_env_only:
         raise HTTPException(409, "The AI settings are fixed by the server configuration.")
     stored: dict[str, Any] = get_setting("ai")
-    stored.update(base_url=body.base_url.strip(), model=body.model.strip(), enabled=body.enabled)
+    base_url = body.base_url.strip().rstrip("/")
+    if base_url and not base_url.startswith(("http://", "https://")):
+        raise HTTPException(400, "The API address must start with http:// or https://")
+    if base_url and urlparse(base_url).path in ("", "/"):
+        base_url += "/v1"            # pasted without its /v1: the usual slip
+    stored.update(base_url=base_url, model=body.model.strip(), enabled=body.enabled)
     if body.api_key is not None:
         stored["api_key"] = body.api_key.strip()
     set_setting("ai", stored)
+    ai_gateway.engine_reset()
     return _ai_out()
+
+
+@router.get("/ai/status")
+def ai_status() -> dict:
+    """Is the model server off, asleep, waking, being tested, ready or failed."""
+    return ai_gateway.engine_status()
+
+
+@router.post("/ai/wake")
+def ai_wake() -> dict:
+    """Start the model server if it sleeps, then test it with an image. Progress: GET /ai/status and /ws."""
+    try:
+        return ai_gateway.wake()
+    except ai_gateway.AIError as e:
+        raise HTTPException(409, str(e)) from e
 
 
 @router.post("/ai/test")

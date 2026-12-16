@@ -25,6 +25,10 @@ from .vision import (Detector, Person, annotate, assign_zones, zone_difference,
 
 log = logging.getLogger("framesense.pipeline")
 os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
+def fmt_clock(seconds: float) -> str:
+    return f"{int(seconds // 60)}:{int(seconds % 60):02d}"
+
+
 ai_pool = ThreadPoolExecutor(max_workers=max(settings.ai_parallel, 1), thread_name_prefix="ai")
 
 
@@ -101,6 +105,7 @@ class CameraWorker(threading.Thread):
         self.ai_pending = 0
         self.ai_done = 0
         self.ai_alerts = 0
+        self.ai_unreadable = 0
         self._ai_failed: str | None = None
         self._last_live_encode = 0.0
         self.zone_diff: dict[str, float | None] = {}
@@ -205,7 +210,14 @@ class CameraWorker(threading.Thread):
             src_fps = 25.0
         total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
         step = 1 if settings.scan_fps <= 0 else max(1, round(src_fps / settings.scan_fps))
-        index, started = 0, time.monotonic()
+        index = 0
+        if self._needs_ai() and not self._wait_for_ai():      # an on-demand GPU is started and tested first
+            if self.stop_event.is_set():
+                return False
+            self.status["detail"] = f"Scan not started: {self._ai_failed}"
+            log.info("camera %s: %s", self.cam_id, self.status["detail"])
+            return True
+        started = time.monotonic()
         while not self.stop_event.is_set() and not self._ai_failed:
             for _ in range(step - 1):
                 cap.grab()
@@ -231,11 +243,13 @@ class CameraWorker(threading.Thread):
             return False
         took = time.monotonic() - started
         if self._ai_failed:
-            self.status["detail"] = f"Scan stopped at {index / src_fps:.0f} s of video: {self._ai_failed}"
+            self.status["detail"] = (f"Scan stopped at {fmt_clock(index / src_fps)} of the video: {self._ai_failed}. "
+                                     "Start it again once the AI engine is ready.")
         else:
             self.status.update(progress=1.0, detail=(
                 f"Scan complete in {took:.0f} s: {index / src_fps:.0f} s of video, "
-                f"{self.ai_done} AI check{'' if self.ai_done == 1 else 's'}, "
+                f"{self.ai_done} AI check{'' if self.ai_done == 1 else 's'}"
+                f"{f' ({self.ai_unreadable} with an unreadable answer)' if self.ai_unreadable else ''}, "
                 f"{self.ai_alerts} alert{'' if self.ai_alerts == 1 else 's'}"))
         log.info("camera %s: %s", self.cam_id, self.status["detail"])
         return True
@@ -323,6 +337,24 @@ class CameraWorker(threading.Thread):
         if now - self._last_stats >= 1.0:
             self._publish_stats()
 
+    def _needs_ai(self) -> bool:
+        return any(r.definition.vlm and r.definition.vlm.required for r in self.engine.rules)
+
+    def _wait_for_ai(self) -> bool:
+        """Scan only: make sure the model server is awake and has passed its test. Blocks meanwhile."""
+        if ai_gateway.engine_status()["state"] == "ready":
+            return True
+        previous = self.status.get("state")
+        self._set_state("waking", "Waking the GPU and testing it before the scan goes on")
+        ready, reason = ai_gateway.ensure_ready(self.stop_event)
+        if self.stop_event.is_set():
+            return False
+        if not ready:
+            self._ai_failed = reason
+            return False
+        self._set_state(previous if previous in ("running", "finishing") else "running", "")
+        return True
+
     def _publish_stats(self) -> None:
         self._last_stats = time.monotonic()
         self.status.update(ai_pending=self.ai_pending, ai_done=self.ai_done, ai_skipped=self.engine.skipped())
@@ -356,7 +388,21 @@ class CameraWorker(threading.Thread):
 
         if not c.needs_vlm:
             fire(None)
-        elif ai_gateway.ai_configured() and time.monotonic() >= self._ai_backoff_until:
+            return
+        ai_ok = ai_gateway.ai_configured()
+        if ai_ok and self.scan:
+            # a long stretch without anyone lets an on-demand GPU fall asleep: wake it and wait
+            if self._ai_failed or not self._wait_for_ai():
+                self.engine.vlm_result(c.rule.id, False, c.t, c.subject)
+                return
+        elif ai_ok and ai_gateway.engine_status()["state"] != "ready":
+            # live camera: start waking the engine and let this check go, the stream does not wait
+            try:
+                ai_gateway.wake()
+            except ai_gateway.AIError:
+                pass
+            ai_ok = False
+        if ai_ok and time.monotonic() >= self._ai_backoff_until:
             images = self._vlm_images(d.vlm, c.subject, c.t if c.window_s else None, c.window_s)
             if self.scan:
                 # a scan never drops a clip: it waits here until the model has room for it
@@ -371,8 +417,11 @@ class CameraWorker(threading.Thread):
         elif d.vlm.required:
             self.engine.vlm_result(c.rule.id, False, c.t, c.subject)
             if self.scan:      # a scan that cannot ask the model would report "nothing found" wrongly
-                self._ai_failed = "no AI engine is configured (see the AI engine tab)"
-            self.status["detail"] = f'Rule "{c.rule.name}" is waiting: AI engine unavailable'
+                self._ai_failed = self._ai_failed or "no AI engine is configured (see the AI engine tab)"
+            elif not ai_gateway.accepting():
+                self.status["detail"] = "Waking the GPU: AI checks start as soon as it is ready"
+            else:
+                self.status["detail"] = f'Rule "{c.rule.name}" is waiting: AI engine unavailable'
         else:
             self.engine.vlm_result(c.rule.id, True, c.t, c.subject)
             fire({"skipped": True, "explanation": "AI engine unavailable: alert not confirmed by the AI"})
@@ -390,10 +439,38 @@ class CameraWorker(threading.Thread):
             if self.scan:
                 self._ai_slots.release()
 
+    def _analyze(self, v: VlmStep, images: list[np.ndarray]) -> dict:
+        """One question to the model, asked a second time when the first attempt cannot be used."""
+        try:
+            return ai_gateway.analyze(v.prompt, images)
+        except ai_gateway.AIAnswerError as first:
+            log.warning("unusable answer from the model, asking again: %s", first)
+            return ai_gateway.analyze(v.prompt, images)
+        except ai_gateway.AIError as first:
+            if not self.scan or self.stop_event.is_set():
+                raise
+            # the GPU may have been restarted under us: wake it again and ask once more, so a
+            # long scan is not lost to one interruption
+            log.warning("AI request failed, waking the engine and retrying once: %s", first)
+            ai_gateway.invalidate()
+            ready, _ = ai_gateway.ensure_ready(self.stop_event)
+            if not ready:
+                raise
+            return ai_gateway.analyze(v.prompt, images)
+
     def _vlm_check(self, c: Candidate, images: list[np.ndarray], fire) -> None:
         v = c.rule.definition.vlm
         try:
-            result = ai_gateway.analyze(v.prompt, images)
+            result = self._analyze(v, images)
+        except ai_gateway.AIAnswerError as e:
+            # the model is there but answered nonsense twice for this clip: note it and go on
+            log.warning("AI check %s cam=%s t=%.1f person=%s -> unreadable answer: %s",
+                        c.rule.use_case, self.cam_id, c.t, c.subject, e)
+            self.ai_unreadable += 1
+            self.engine.vlm_result(c.rule.id, False, c.t, c.subject)
+            hub.publish({"type": "ai_check", "camera_id": self.cam_id, "rule": c.rule.name,
+                         "use_case": c.rule.use_case, "error": str(e)})
+            return
         except ai_gateway.AIError as e:
             self.engine.vlm_result(c.rule.id, not v.required, c.t, c.subject)
             hub.publish({"type": "ai_check", "camera_id": self.cam_id, "rule": c.rule.name,
@@ -521,6 +598,10 @@ class PipelineManager:
 
     def get(self, camera_id: int) -> CameraWorker | None:
         return self.workers.get(camera_id)
+
+    def scanning(self) -> bool:
+        """True while an uploaded video is being scanned (including the wait for its last AI checks)."""
+        return any(w.scan and w.is_alive() for w in list(self.workers.values()))
 
     def reload_rules(self, camera_id: int) -> None:
         worker = self.workers.get(camera_id)

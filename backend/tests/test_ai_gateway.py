@@ -64,3 +64,117 @@ def test_interpret_rule_validates_the_proposal(fake_vlm):
     REPLIES.append(json.dumps({"definition": {"conditions": [{"metric": "telepathy", "op": ">", "value": 1}]}}))
     with pytest.raises(ai_gateway.AIError):
         ai_gateway.interpret_rule("consigne impossible", [])
+
+
+# ---------------------------------------------------------------- waking an on-demand GPU
+
+class SleepyHandler(BaseHTTPRequestHandler):
+    """A model server that needs a moment to start: 503 until then, like a GPU that is cold."""
+    ready_at = 0.0
+    key = "k"
+    chats: list[int] = []
+    reply = '{"detected": true, "confidence": 0.9, "explanation": "a red disc"}'
+
+    def _send(self, code, obj):
+        payload = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _gate(self) -> bool:
+        import time
+        if time.monotonic() < type(self).ready_at:
+            self._send(503, {"error": "starting"})
+            return False
+        if self.headers.get("Authorization") != f"Bearer {type(self).key}":
+            self._send(401, {"error": "unauthorized"})
+            return False
+        return True
+
+    def do_GET(self):
+        if self._gate():
+            self._send(200, {"data": [{"id": "qwen-vl"}]})
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self._gate():
+            content = body["messages"][-1]["content"]
+            type(self).chats.append(sum(1 for part in content if part["type"] == "image_url"))
+            self._send(200, {"choices": [{"message": {"content": type(self).reply}}]})
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture()
+def sleepy(monkeypatch):
+    import time
+    server = HTTPServer(("127.0.0.1", 0), SleepyHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    cfg = {"base_url": f"http://127.0.0.1:{server.server_port}/v1", "api_key": "k", "model": "qwen-vl", "enabled": True}
+    monkeypatch.setattr(ai_gateway, "ai_config", lambda: cfg)
+    SleepyHandler.ready_at = time.monotonic() + 4        # the wake-up loop asks again every 3 s
+    SleepyHandler.chats = []
+    ai_gateway.engine_reset()
+    yield cfg
+    ai_gateway.engine_reset()
+    server.shutdown()
+
+
+def test_wake_waits_for_a_cold_server_then_proves_it_with_an_image(sleepy):
+    assert ai_gateway.engine_status()["state"] == "asleep"
+    assert ai_gateway.wake()["state"] == "waking"
+    assert not ai_gateway.accepting()
+    ready, reason = ai_gateway.ensure_ready()
+    status = ai_gateway.engine_status()
+    assert ready and reason == ""
+    assert status["state"] == "ready" and status["latency_s"] is not None and status["warning"] == ""
+    assert SleepyHandler.chats == [1, 1]                  # two real requests with the test image
+    ai_gateway.ensure_ready()                             # already awake: nothing more is sent
+    assert SleepyHandler.chats == [1, 1]
+
+
+def test_a_failed_request_makes_the_engine_unknown_again(sleepy):
+    SleepyHandler.ready_at = 0
+    assert ai_gateway.ensure_ready() == (True, "")
+    ai_gateway.invalidate()
+    assert ai_gateway.engine_status()["state"] == "asleep"
+
+
+def test_wake_reports_a_refused_key(sleepy):
+    SleepyHandler.ready_at = 0
+    sleepy["api_key"] = "wrong"
+    ready, reason = ai_gateway.ensure_ready()
+    assert not ready and "refused the key" in reason
+    assert ai_gateway.engine_status()["state"] == "failed"
+
+
+def test_wake_reports_a_model_that_is_not_served(sleepy):
+    SleepyHandler.ready_at = 0
+    sleepy["model"] = "other-model"
+    ready, reason = ai_gateway.ensure_ready()
+    assert not ready and "not served" in reason and "qwen-vl" in reason
+
+
+def test_wake_fails_at_once_when_nothing_listens_locally(sleepy):
+    sleepy["base_url"] = "http://127.0.0.1:9/v1"
+    ready, reason = ai_gateway.ensure_ready()
+    assert not ready and "Nothing is listening" in reason
+
+
+def test_wake_warns_when_the_model_does_not_see_the_test_image(sleepy):
+    SleepyHandler.ready_at = 0
+    SleepyHandler.reply = '{"detected": false, "confidence": 0.9, "explanation": "nothing"}'
+    try:
+        assert ai_gateway.ensure_ready() == (True, "")
+        assert "vision model" in ai_gateway.engine_status()["warning"]
+    finally:
+        SleepyHandler.reply = '{"detected": true, "confidence": 0.9, "explanation": "a red disc"}'
+
+
+def test_an_answer_without_json_is_its_own_kind_of_error():
+    with pytest.raises(ai_gateway.AIAnswerError):
+        ai_gateway.extract_json("I think so, maybe.")
+    assert issubclass(ai_gateway.AIAnswerError, ai_gateway.AIError)
