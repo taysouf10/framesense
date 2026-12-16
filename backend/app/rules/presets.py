@@ -29,7 +29,7 @@ PRESETS: dict[str, dict] = {
         "params": {"max_wait_s": 300},
     },
     "VOL-01": {
-        "name": "Product placed in a pocket or personal bag",
+        "name": "Product hidden in a pocket, clothing or personal bag",
         "domain": "Theft suspicion",
         "description": "AI analysis of each person standing in front of a shelf. Human review is mandatory.",
         "zones": [{"role": "shelf", "label": "Aisle in front of the shelf", "anchor": "feet"}],
@@ -55,12 +55,29 @@ PRESETS: dict[str, dict] = {
 # How often each person is examined for VOL-01, by kind of source.
 #   live: a camera. One clip of the last 3 s per person every 2 s; if the model is busy the person is
 #         looked at on a later frame, because a live stream cannot wait.
-#   scan: an uploaded video. Back-to-back 3 s clips of each person (4 s with the overlap), nothing is
+#   scan: an uploaded video. Back-to-back 2 s clips of each person (3 s with the overlap), nothing is
 #         dropped: the scan waits for the model instead.
+# 8 images over 3 s is one image every 0.4 s: a hand going to a pocket takes about that long.
 VOL01_PACING = {
-    "live": {"recheck_s": 2.0, "span_s": 3.0, "frames": 6, "min_interval_s": 0.0, "max_parallel": 4},
-    "scan": {"recheck_s": 3.0, "span_s": 4.0, "frames": 8, "min_interval_s": 0.0, "max_parallel": 64},
+    "live": {"recheck_s": 2.0, "span_s": 3.0, "frames": 8, "min_interval_s": 0.0, "max_parallel": 4},
+    "scan": {"recheck_s": 2.0, "span_s": 3.0, "frames": 8, "min_interval_s": 0.0, "max_parallel": 64},
 }
+
+# The question asked for VOL-01. Every alert goes to a human, so it asks for what is likely, not for
+# what is certain: on security footage the item itself is rarely seen clearly.
+VOL01_PROMPT = (
+    "These images are consecutive moments, in order, of one person in a store, taken from a security camera. "
+    "Decide whether the person hides merchandise on themselves: puts or slips an item into a pocket, "
+    "inside or under their clothing (jacket, coat, trousers, waistband, sleeve), or into a bag they carry "
+    "or brought with them (handbag, backpack, shoulder bag, plastic bag, carrier bag, tote bag, pushchair), "
+    "rather than into a store basket or trolley. "
+    "Security footage is blurry and the item is often small or hidden by the hand, so judge from the movement: "
+    "a hand that goes from a shelf, or from holding an item, to a pocket, under clothing or into their own bag; "
+    "or an item that is in the hand in one image and gone in a later one without having been put back. "
+    "Answer detected=true when such a concealment is likely, even if the item itself cannot be seen clearly. "
+    "Answer detected=false when the person only walks, looks, holds or puts back products, or uses a store "
+    "basket or trolley. Give as confidence how likely the concealment is."
+)
 
 
 def build_preset(use_case: str, zones: dict[str, str], params: dict) -> RuleDef:
@@ -90,14 +107,10 @@ def build_preset(use_case: str, zones: dict[str, str], params: dict) -> RuleDef:
             # everyone tracked in the zone is examined, from the moment they appear
             conditions=[Condition(metric="max_dwell_s", zone=z("shelf"), op=">=", value=0)],
             vlm=VlmStep(
-                prompt=("These consecutive images show one person in a store aisle. "
-                        "Does the person put a product from the shelf into a pocket of their clothing, "
-                        "or into a bag they carry or brought with them (handbag, backpack, plastic bag, "
-                        "carrier bag, tote bag), rather than into a store basket or trolley? "
-                        "Answer detected=true only if the gesture is clearly visible."),
-                scope="person", min_confidence=0.7, required=True, windowed=True, **VOL01_PACING["live"]),
+                prompt=VOL01_PROMPT,
+                scope="person", min_confidence=0.5, required=True, windowed=True, **VOL01_PACING["live"]),
             cooldown_s=60, severity="critical", requires_review=True,
-            message="Suspicion: product placed in a pocket or personal bag. To be verified by an operator.")
+            message="Suspicion: product hidden in a pocket, clothing or personal bag. To be verified by an operator.")
     if use_case == "SEC-01":
         return RuleDef(
             conditions=[Condition(metric="fallen_count", op=">=", value=1)],

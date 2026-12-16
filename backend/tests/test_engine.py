@@ -180,10 +180,10 @@ def test_scene_level_alerts_still_use_the_cooldown():
 def test_scan_covers_every_moment_a_person_is_visible():
     # one person visible from 2.0 s to 13.3 s of an uploaded video
     clips = feed(vol01("scan"), lambda t: None if t > 20 else ([1] if 2.0 <= t <= 13.3 else []))
-    assert [round(c.t, 1) for c in clips] == [5.0, 8.0, 11.0, 13.3]       # back to back, then a last clip on leaving
+    assert [round(c.t, 1) for c in clips] == [4.0, 6.0, 8.0, 10.0, 12.0, 13.3]   # back to back, then a last clip on leaving
     (start, end), = covered(clips, 1)                                      # one unbroken stretch
     assert start <= 2.0 and abs(end - 13.3) < 0.11
-    assert all(c.window_s <= 4.0 for c in clips)
+    assert all(c.window_s <= 3.0 for c in clips)
 
 
 def test_scan_examines_someone_who_is_visible_for_only_a_moment():
@@ -197,7 +197,7 @@ def test_scan_never_drops_a_clip_while_the_model_is_busy():
     asked = []
     for i in range(0, 121):                       # 12 s, six people, the model answers nothing meanwhile
         asked += eng.evaluate(Observation(i * 0.1, [PersonObs(k, {"rayon"}) for k in range(6)]))
-    assert len(asked) == 24 and eng.skipped() == 0    # 6 people x 4 clips, all handed to the queue
+    assert len(asked) == 36 and eng.skipped() == 0    # 6 people x 6 clips, all handed to the queue
 
 
 def test_end_of_video_flushes_whoever_is_still_in_view():
@@ -207,7 +207,7 @@ def test_end_of_video_flushes_whoever_is_still_in_view():
         for c in eng.evaluate(Observation(i * 0.1, [PersonObs(1, {"rayon"})])):
             asked.append(c); eng.vlm_result(1, False, c.t, c.subject)
     asked += eng.flush()
-    assert [round(c.t, 1) for c in asked] == [3.0, 4.5]
+    assert [round(c.t, 1) for c in asked] == [2.0, 4.0, 4.5]
     assert covered(asked, 1) == [(asked[0].t - asked[0].window_s, 4.5)]
 
 
@@ -232,7 +232,7 @@ def test_a_flagged_person_is_left_alone_and_the_others_are_still_examined():
     clips = feed(vol01("scan"), lambda t: None if t > 30 else [1, 2], answer=lambda c: c.subject == 1)
     assert [c.subject for c in clips].count(1) == 1
     others = [c.t for c in clips if c.subject == 2]
-    assert len(others) >= 9 and max(b - a for a, b in zip(others, others[1:])) <= 3.05
+    assert len(others) >= 14 and max(b - a for a, b in zip(others, others[1:])) <= 2.05
 
 
 def test_a_new_pass_forgets_who_was_flagged():
@@ -243,7 +243,7 @@ def test_a_new_pass_forgets_who_was_flagged():
     again = []
     for i in range(0, 60):
         again += eng.evaluate(Observation(i * 0.1, [PersonObs(1, {"rayon"})]))
-    assert len(again) == 1
+    assert len(again) == 2                         # examined again, every 2 s
 
 
 def test_stored_rules_follow_the_running_version_and_are_not_modified():
@@ -258,10 +258,11 @@ def test_stored_rules_follow_the_running_version_and_are_not_modified():
     before = repr(stored)
     scan = apply_current_tuning("VOL-01", RuleDef.model_validate(stored), mode="scan")
     live = apply_current_tuning("VOL-01", RuleDef.model_validate(stored), mode="live", parallel=3)
-    assert scan.vlm.windowed and scan.vlm.recheck_s == 3 and scan.vlm.frames == 8 and "plastic bag" in scan.vlm.prompt
+    assert scan.vlm.windowed and scan.vlm.recheck_s == 2 and scan.vlm.frames == 8 and "plastic bag" in scan.vlm.prompt
+    assert "likely" in scan.vlm.prompt and scan.vlm.min_confidence == 0.5        # every alert is reviewed by a human
     assert live.vlm.windowed and live.vlm.recheck_s == 2 and live.vlm.max_parallel == 3
     assert scan.conditions[0].zone == "all screen" and scan.conditions[0].value == 0     # no minimum presence
-    assert scan.message.startswith("Suspicion: product placed")
+    assert scan.message.startswith("Suspicion: product hidden")
     assert repr(stored) == before
     custom = apply_current_tuning("CUSTOM", RuleDef.model_validate(stored), mode="scan")
     assert custom.vlm.prompt == "ancienne question" and custom.vlm.recheck_s == 6 and not custom.vlm.windowed

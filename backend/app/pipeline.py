@@ -93,10 +93,11 @@ class CameraWorker(threading.Thread):
         self.latest_jpeg: bytes | None = None
         self.latest_frame: np.ndarray | None = None
         self.frame_seq = 0
-        self.ring: deque[tuple[float, bytes, dict[int, tuple]]] = deque()
+        self.ring: deque[tuple[float, bytes, dict[int, tuple], tuple[bytes, float] | None]] = deque()
         self.refs: dict[str, np.ndarray] = {}
         self.diff_zones: set[str] = set()
         self.need_pose = False
+        self.person_crops = False
         self._ai_backoff_until = 0.0
         # An uploaded video is scanned from end to end as fast as possible; a camera is followed live.
         self.scan = camera.kind == "file"
@@ -136,6 +137,7 @@ class CameraWorker(threading.Thread):
         self.diff_zones = {c.zone for r in active for c in r.definition.conditions
                            if c.metric == "zone_diff" and c.zone}
         self.need_pose = any(c.metric == "fallen_count" for r in active for c in r.definition.conditions)
+        self.person_crops = any(r.definition.vlm and r.definition.vlm.scope == "person" for r in active)
 
     def load_refs(self) -> None:
         self.refs = {}
@@ -288,6 +290,7 @@ class CameraWorker(threading.Thread):
     # ------------------------------------------------------------ one frame
 
     def _process(self, frame: np.ndarray, t: float) -> None:
+        original = frame
         frame = fit_frame(frame)
         h, w = frame.shape[:2]
         zones = self.zones
@@ -311,7 +314,16 @@ class CameraWorker(threading.Thread):
         candidates = self.engine.evaluate(obs)
 
         ok, raw = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
-        self.ring.append((t, raw.tobytes(), {p.tid: p.box for p in people}))
+        # People are detected on a reduced frame, but the model is shown each person cut out of the
+        # frame at its original size (up to 1920 wide) when the source is larger: more real detail.
+        sharp = None
+        if self.person_crops and people and original.shape[1] > w * 1.1:
+            if original.shape[1] > 1920:
+                original = cv2.resize(original, (1920, round(original.shape[0] * 1920 / original.shape[1])),
+                                      interpolation=cv2.INTER_AREA)
+            ok, big = cv2.imencode(".jpg", original, [cv2.IMWRITE_JPEG_QUALITY, 88])
+            sharp = (big.tobytes(), original.shape[1] / w)
+        self.ring.append((t, raw.tobytes(), {p.tid: p.box for p in people}, sharp))
         while self.ring and t - self.ring[0][0] > settings.clip_seconds:
             self.ring.popleft()
         annotated = annotate(frame, people, zones, counts)
@@ -534,7 +546,14 @@ class CameraWorker(threading.Thread):
                 mx, my = (x2 - x1) * 0.3, (y2 - y1) * 0.15
                 rect = (int(max(x1 - mx, 0)), int(max(y1 - my, 0)), int(min(x2 + mx, w)), int(min(y2 + my, h)))
         if rect and rect[2] - rect[0] > 8 and rect[3] - rect[1] > 8:
-            images = [img[rect[1]:rect[3], rect[0]:rect[2]] for img in images]
+            if v.scope == "person" and all(e[3] for e in picked):
+                # same rectangle, cut out of the frames kept at their original size
+                images = []
+                for e in picked:
+                    big, k = cv2.imdecode(np.frombuffer(e[3][0], np.uint8), cv2.IMREAD_COLOR), e[3][1]
+                    images.append(big[int(rect[1] * k):int(rect[3] * k), int(rect[0] * k):int(rect[2] * k)])
+            else:
+                images = [img[rect[1]:rect[3], rect[0]:rect[2]] for img in images]
         return images
 
     def _mark_finished(self) -> None:

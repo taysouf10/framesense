@@ -24,7 +24,7 @@ from .rules.schema import METRICS_HELP, RuleDef
 
 ANALYSIS_SYSTEM = (
     "You are a video-surveillance analyst for retail stores. "
-    "You report only what is visible, without assuming people's intentions. "
+    "You describe what the images show, without judging people's intentions. "
     'Answer only with a JSON object: {"detected": true|false, "confidence": number between 0 and 1, '
     '"explanation": "one sentence in English describing what is visible"}.'
 )
@@ -102,11 +102,16 @@ def extract_json(text: str) -> dict:
     raise AIAnswerError("Incomplete JSON in the model answer")
 
 
-def _encode(image: np.ndarray, max_side: int = 768) -> str:
+def _encode(image: np.ndarray, max_side: int = 768, min_side: int = 560) -> str:
     h, w = image.shape[:2]
     scale = max_side / max(h, w)
     if scale < 1:
         image = cv2.resize(image, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+    elif max(h, w) < min_side:
+        # A person cut out of a wide camera view is a small picture, and a vision model reads a small
+        # picture with very few "tokens". Enlarged (3x at most), the same pixels get a finer look.
+        scale = min(min_side / max(h, w), 3.0)
+        image = cv2.resize(image, (round(w * scale), round(h * scale)), interpolation=cv2.INTER_CUBIC)
     ok, buf = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 85])
     return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode()
 

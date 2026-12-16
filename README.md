@@ -11,7 +11,7 @@ This POC covers the six use cases of the POC scope:
 | CAI-01 | Customer at an open till with no cashier for 30 s | detection + zones + timer |
 | CAI-02 | More than 5 customers in a queue for 20 s | detection + zones + timer |
 | CAI-03 | A customer waits more than 5 min | tracking + dwell time |
-| VOL-01 | Product put in a pocket or personal bag | every person in the shelf zone is shown to Qwen3-VL as short back-to-back clips; **human review mandatory** |
+| VOL-01 | Product hidden in a pocket, clothing or personal bag | every person in the shelf zone is shown to Qwen3-VL as short back-to-back clips; **human review mandatory** |
 | SEC-01 | A person falls | pose estimation for 2 s, confirmed by Qwen-VL when available |
 | RAY-01 | Empty product slot for 60 s | zone compared with a "full shelf" reference image, confirmed by Qwen-VL when available |
 
@@ -153,6 +153,7 @@ Settings are environment variables prefixed `FS_` (see `.env.example` and `backe
 | 2 | branch `release/v2` | Each person every 3 s, two AI requests at once, plastic bags and carrier bags count as personal bags. |
 | 3 | branch `release/v3` | A person who triggered an alert is no longer examined, everyone else is (no pause after an alert). Uploaded videos wait for Start and play once. Interface, alerts and AI answers in English. |
 | 4 | branch `release/v4` | Local AI model (Qwen3-VL 8B with Ollama on a Mac, or on Modal) instead of a hosted provider. Uploaded videos are scanned frame by frame at full speed with every moment of every person examined; live cameras are checked every 2 s. No minimum presence time. Parallel AI requests. Apple GPU support. On-demand GPU: "Wake GPU" with a readiness test, scans wake it by themselves. |
+| 5 | branch `release/v5` | Shoplifting recall: the model is asked whether concealment is *likely* (pocket, under clothing, own bag) instead of clearly visible, alerts from 50% confidence, a clip every 2 s with 8 images, each person cut out of the full-size frame and enlarged when small. A video cannot be scanned without a rule; one-click "Scan for shoplifting". Expect more alerts to review, including false ones. |
 
 Rules created from a use case keep their zones and thresholds in the database, but their name, alert
 text, the question asked to the AI model and its pacing come from the running code. Nothing in the database changes
