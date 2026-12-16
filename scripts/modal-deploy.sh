@@ -14,15 +14,39 @@ KEY_FILE="gpu/.modal-key"      # stays on this computer (ignored by git)
 step() { printf "\n\033[1m%s\033[0m\n" "$1"; }
 
 step "1/4  Modal tool"
-if [ -x .venv/bin/python ]; then
+# The Modal tool needs Python 3.11 or newer; the python3 that ships with macOS is older.
+recent() { "$1" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1; }
+find_python() {
+  for c in python3.13 python3.12 python3.11 /opt/homebrew/bin/python3 /usr/local/bin/python3 python3; do
+    if command -v "$c" >/dev/null 2>&1 && recent "$c"; then command -v "$c"; return 0; fi
+  done
+  return 1
+}
+if [ -x .venv/bin/python ] && recent .venv/bin/python; then
   PY=.venv/bin/python
 else
-  command -v python3 >/dev/null || { echo "Python 3 is needed (on a Mac: brew install python)."; exit 1; }
-  [ -d .venv-modal ] || python3 -m venv .venv-modal
+  if [ -x .venv-modal/bin/python ] && ! recent .venv-modal/bin/python; then
+    rm -rf .venv-modal                       # made earlier with a Python that is too old
+  fi
+  if [ ! -x .venv-modal/bin/python ]; then
+    if ! BASE="$(find_python)"; then
+      if command -v brew >/dev/null 2>&1; then
+        echo "Installing a recent Python with Homebrew (the one on this Mac is too old for Modal)…"
+        brew install python@3.12
+        BASE="$(brew --prefix python@3.12)/bin/python3.12"
+      else
+        echo "Modal needs Python 3.11 or newer, and this computer has $(python3 --version 2>&1 || echo none)."
+        echo "Install Homebrew from https://brew.sh, then run this script again (it installs Python by itself)."
+        exit 1
+      fi
+    fi
+    "$BASE" -m venv .venv-modal
+  fi
   PY=.venv-modal/bin/python
 fi
-"$PY" -m pip install --quiet --upgrade modal
-echo "modal $("$PY" -m modal --version 2>/dev/null | awk '{print $NF}')"
+"$PY" -m pip install --quiet --upgrade pip
+"$PY" -m pip install --quiet --upgrade "modal>=1.5"
+echo "modal $("$PY" -m modal --version 2>/dev/null | awk '{print $NF}') on $("$PY" --version 2>&1)"
 
 step "2/4  Modal account"
 if "$PY" -m modal token info >/dev/null 2>&1; then
