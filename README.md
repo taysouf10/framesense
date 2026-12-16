@@ -106,7 +106,8 @@ window opens the first time), creates the access key, deploys `gpu/qwen_vlm.py` 
 three values to paste in the **AI engine** tab (address, model `qwen-vl`, key).
 
 The GPU costs nothing while asleep. It starts on the first call, stops after five minutes without
-requests, and never runs more than one machine. In FrameSense:
+requests, and never runs more than one machine. It is an L40S (48 GB): on a 24 GB GPU the model
+loads but leaves too little memory to answer requests. In FrameSense:
 
 - **Wake GPU** (AI engine tab) starts it and shows the steps: wake-up call sent, GPU started and
   model loaded, test image analysed. "Ready" means a real request with an image has just been

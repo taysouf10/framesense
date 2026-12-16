@@ -17,16 +17,18 @@ In FrameSense, "AI engine" tab:  API address = that URL,  model = qwen-vl,  key 
 
 Options (environment variables at deploy time):
     FS_MODAL_MODEL     Hugging Face model id   (default Qwen/Qwen3-VL-8B-Instruct)
-    FS_MODAL_GPU       Modal GPU type          (default L4, 24 GB; L40S is faster and has more room)
+    FS_MODAL_GPU       Modal GPU type          (default L40S, 48 GB. A 24 GB GPU such as L4 is too
+                       small: the model takes 16.7 GB and too little is left to answer requests)
     FS_MODAL_IDLE_MIN  minutes kept awake after the last request (default 5; keep FS_VLM_IDLE_MIN equal)
 """
 import os
 import subprocess
+import threading
 
 import modal
 
 MODEL = os.environ.get("FS_MODAL_MODEL", "Qwen/Qwen3-VL-8B-Instruct")
-GPU = os.environ.get("FS_MODAL_GPU", "L4")
+GPU = os.environ.get("FS_MODAL_GPU", "L40S")
 IDLE_MINUTES = int(os.environ.get("FS_MODAL_IDLE_MIN", "5"))
 PORT = 8000
 MINUTES = 60
@@ -64,9 +66,17 @@ def serve() -> None:
         "--served-model-name", "qwen-vl",
         "--host", "0.0.0.0",
         "--port", str(PORT),
-        "--api-key", os.environ["VLM_API_KEY"],
         "--max-model-len", "8192",                 # 8 frames and the question fit several times over
         "--limit-mm-per-prompt", '{"image": 8}',   # short sequences of up to 8 frames
         "--gpu-memory-utilization", "0.92",
+        "--max-cudagraph-capture-size", "32",      # as many requests at once as we send: a faster start
     ]
-    subprocess.Popen(cmd)
+    # The access key goes through the environment, not the command line, so vLLM does not print it in its logs.
+    process = subprocess.Popen(cmd, env={**os.environ, "VLLM_API_KEY": os.environ["VLM_API_KEY"]})
+
+    def stop_container_if_server_dies() -> None:
+        code = process.wait()
+        print(f"vLLM stopped (exit code {code}): stopping this container instead of leaving a GPU idle", flush=True)
+        os._exit(1)
+
+    threading.Thread(target=stop_container_if_server_dies, daemon=True).start()
