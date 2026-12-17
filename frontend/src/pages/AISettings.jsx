@@ -77,6 +77,53 @@ function EngineCard({ live, notify }) {
   )
 }
 
+function CostCard({ notify }) {
+  const [tuning, setTuning] = useState(null)
+  useEffect(() => { api.get('/tuning').then(setTuning).catch(() => {}) }, [])
+  if (!tuning) return null
+  const change = async (patch) => {
+    try { setTuning(await api.put('/tuning', patch)); notify('Saved. It applies to the next scan.') } catch (e) { notify(e.message, 'error') }
+  }
+  return (
+    <Card variant="outlined">
+      <CardContent>
+        <Stack spacing={2}>
+          <Box>
+            <Typography fontWeight={600}>Cost</Typography>
+            <Typography variant="body2" color="text.secondary">
+              Both settings are off by default. After each scan, the video's page says what it cost and what these
+              settings would have saved and lost, so you can switch them on with evidence. Scan the same video
+              before and after to compare.
+            </Typography>
+          </Box>
+          <FormControlLabel sx={{ alignItems: 'flex-start', m: 0 }}
+            control={<Switch checked={!!tuning.skip_walkers} onChange={(e) => change({ skip_walkers: e.target.checked })} />}
+            label={(
+              <Box>
+                <Typography>Do not examine people who only walk past</Typography>
+                <Typography variant="body2" color="text.secondary">
+                  Someone who crosses the picture without stopping is not shown to the model. People who stand, bend
+                  or reach at a shelf always are. This is the largest saving on ordinary store footage.
+                </Typography>
+              </Box>
+            )} />
+          <FormControlLabel sx={{ alignItems: 'flex-start', m: 0 }}
+            control={<Switch checked={!!tuning.detect_fps} onChange={(e) => change({ detect_fps: e.target.checked ? 10 : 0 })} />}
+            label={(
+              <Box>
+                <Typography>Look for people 10 times per second instead of on every frame</Typography>
+                <Typography variant="body2" color="text.secondary">
+                  About a third of the detection GPU's work on a 30 frames-per-second video. The model still receives
+                  the same pictures. Worth it for long recordings; on a short video the difference is under a cent.
+                </Typography>
+              </Box>
+            )} />
+        </Stack>
+      </CardContent>
+    </Card>
+  )
+}
+
 export default function AISettings({ notify, live }) {
   const [cfg, setCfg] = useState(null)
   const [key, setKey] = useState('')
@@ -139,6 +186,7 @@ export default function AISettings({ notify, live }) {
           </Stack>
         </CardContent>
       </Card>
+      <CostCard notify={notify} />
       {info && (
         <Card variant="outlined">
           <CardContent>

@@ -71,3 +71,11 @@ def test_the_detection_address_is_deduced_from_the_model_address(monkeypatch):
     assert url("http://localhost:11434/v1") == "" and url("") == ""      # Ollama, or nothing: detect on this machine
     monkeypatch.setattr(remote_detect.settings, "detect_url", "http://gpu-box:8090/")
     assert url("http://localhost:11434/v1") == "http://gpu-box:8090"
+
+
+def test_with_a_step_only_one_frame_in_n_is_looked_at_but_the_whole_video_is_covered(client, video):
+    auth = {"Authorization": "Bearer secret"}
+    job = client.post("/jobs?width=160&step=3", content=open(video, "rb").read(), headers=auth).json()["job"]
+    data = wait_done(client, job, auth)
+    assert data["state"] == "done" and data["frames"] == 40             # the count reaches the end of the video
+    assert [n for n, _ in data["items"]] == [1, 4, 7, 10, 13, 16, 19]   # frames 1, 4, 7... of the bright part

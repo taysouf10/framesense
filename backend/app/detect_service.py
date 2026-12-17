@@ -34,9 +34,9 @@ KEEP_DONE_S = 600          # a finished job can still be read for this long
 
 
 class Job:
-    def __init__(self, path: str, width: int, pose: bool) -> None:
+    def __init__(self, path: str, width: int, pose: bool, step: int = 1) -> None:
         self.id = uuid.uuid4().hex[:16]
-        self.path, self.width, self.pose = path, width, pose
+        self.path, self.width, self.pose, self.step = path, width, pose, max(step, 1)
         self.state = "running"                 # running | done | error | cancelled
         self.error = ""
         self.fps, self.total, self.frames = 0.0, 0, 0
@@ -44,6 +44,7 @@ class Job:
         self.items: list[list] = []            # [frame number, [[id, x1, y1, x2, y2, confidence, fallen], ...]]
         self.lock = threading.Lock()
         self.cancel = threading.Event()
+        self.read = 0                          # frames read from the file
         self.started = time.monotonic()
         self.ended: float | None = None
 
@@ -73,29 +74,37 @@ def _run(job: Job, gpu_lock: threading.Lock) -> None:
         fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
         job.fps = fps if 1 <= fps <= 120 else 25.0
         job.total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-        detector = Detector(track_fps=job.fps)
+        detector = Detector(track_fps=job.fps / job.step)
 
         def read() -> None:                    # decoding runs alongside the GPU, not in turn with it
+            number = 0                         # frames are numbered from 1; with a step, 1, 1+step, ... are looked at
             try:
                 while not job.cancel.is_set():
-                    ok, frame = cap.read()
+                    if number % job.step == 0:
+                        ok, frame = cap.read()
+                        if ok:
+                            frames.put((number + 1, _fit(frame, job.width)))
+                    else:
+                        ok = cap.grab()        # skipped frame: moved past without building the picture
                     if not ok:
                         break
-                    frames.put(_fit(frame, job.width))
+                    number += 1
             finally:
+                job.read = number
                 frames.put(None)
 
         reader = threading.Thread(target=read, daemon=True)
         reader.start()
         number, ended = 0, False
         while not ended and not job.cancel.is_set():
-            batch = []
+            batch, numbers = [], []
             while len(batch) < BATCH:
-                frame = frames.get()
-                if frame is None:
+                item = frames.get()
+                if item is None:
                     ended = True
                     break
-                batch.append(frame)
+                numbers.append(item[0])
+                batch.append(item[1])
             if not batch:
                 break
             if not job.size[0]:
@@ -103,8 +112,7 @@ def _run(job: Job, gpu_lock: threading.Lock) -> None:
             with gpu_lock:
                 found = detector.detect_batch(batch, with_pose=job.pose)
             new = []
-            for people in found:
-                number += 1
+            for number, people in zip(numbers, found):
                 if people:
                     new.append([number, [[p.tid, *(round(v, 1) for v in p.box), round(p.conf, 2), int(p.fallen)]
                                          for p in people]])
@@ -113,6 +121,8 @@ def _run(job: Job, gpu_lock: threading.Lock) -> None:
                 job.frames = number
         with job.lock:
             job.state = "cancelled" if job.cancel.is_set() else "done"
+            number = max(number, job.read)       # the frames after the last one looked at are covered too
+            job.frames = number
             job.total = job.total or number
         log.info("job %s: %s, %d frames in %.1f s", job.id, job.state, number, time.monotonic() - job.started)
     except Exception as e:  # reported to the caller, who falls back or stops with the reason
@@ -157,7 +167,7 @@ def create_app(api_key: str = "") -> FastAPI:
                 "jobs": sum(1 for j in jobs.values() if j.state == "running")}
 
     @app.post("/jobs")
-    async def create(request: Request, width: int = 960, pose: int = 0) -> dict:
+    async def create(request: Request, width: int = 960, pose: int = 0, step: int = 1) -> dict:
         check(request)
         purge()
         fd, path = tempfile.mkstemp(suffix=".video")
@@ -169,7 +179,7 @@ def create_app(api_key: str = "") -> FastAPI:
         if size == 0:
             os.unlink(path)
             raise HTTPException(400, "Empty video")
-        job = Job(path, max(160, min(width, 1920)), bool(pose))
+        job = Job(path, max(160, min(width, 1920)), bool(pose), max(1, min(step, 30)))
         jobs[job.id] = job
         threading.Thread(target=_run, args=(job, gpu_lock), name=f"detect-{job.id}", daemon=True).start()
         log.info("job %s: %.1f MB received", job.id, size / 1e6)

@@ -23,6 +23,7 @@ from .hub import hub
 from .pipeline import make_preview, manager, preview_path, probe_source, ref_path
 from .rules.presets import PRESETS, build_preset, preset_name
 from .rules.schema import METRICS_HELP, RuleDef, validate_rule
+from .tuning import get_tuning, set_tuning
 
 router = APIRouter(prefix="/api")
 
@@ -594,6 +595,22 @@ def put_ai_config(body: AIConfigIn) -> dict:
     set_setting("ai", stored)
     ai_gateway.engine_reset()
     return _ai_out()
+
+
+class TuningIn(BaseModel):
+    detect_fps: Optional[int] = None
+    skip_walkers: Optional[bool] = None
+
+
+@router.get("/tuning")
+def read_tuning() -> dict:
+    """Cost settings (see app/tuning.py). They apply to the next scan."""
+    return get_tuning()
+
+
+@router.put("/tuning")
+def write_tuning(body: TuningIn) -> dict:
+    return set_tuning(body.model_dump(exclude_none=True))
 
 
 @router.get("/ai/status")

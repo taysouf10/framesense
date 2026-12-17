@@ -335,13 +335,18 @@ def _chat(messages: list[dict], max_tokens: int = 400, timeout: float | None = N
                 body.pop("response_format")
                 r = client.post(f"{cfg['base_url']}/chat/completions", json=body, headers=headers)
             r.raise_for_status()
-            content = r.json()["choices"][0]["message"]["content"]
+            answer = r.json()
+            content = answer["choices"][0]["message"]["content"]
+            _usage.last = answer.get("usage") or {}
     except httpx.HTTPStatusError as e:
         raise AIError(f"HTTP error {e.response.status_code} from the AI engine: {e.response.text[:200]}") from e
     except (httpx.HTTPError, KeyError, ValueError) as e:
         raise AIError(f"AI engine unreachable or unexpected answer: {e}") from e
     _note_ok()
     return content, round(time.monotonic() - t0, 2), cfg["model"]
+
+
+_usage = threading.local()       # tokens of the last answer received by this thread
 
 
 def analyze(prompt: str, images: list[np.ndarray], timeout: float | None = None) -> dict:
@@ -360,7 +365,9 @@ def analyze(prompt: str, images: list[np.ndarray], timeout: float | None = None)
         confidence = 0.5
     return {"detected": bool(detected), "confidence": confidence,
             "explanation": str(data.get("explanation", ""))[:500],
-            "latency_s": latency, "model": model, "images": len(images)}
+            "latency_s": latency, "model": model, "images": len(images),
+            "tokens_in": int(getattr(_usage, "last", {}).get("prompt_tokens") or 0),
+            "tokens_out": int(getattr(_usage, "last", {}).get("completion_tokens") or 0)}
 
 
 def interpret_rule(prompt: str, zones: list[dict]) -> dict:

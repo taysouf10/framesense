@@ -42,8 +42,9 @@ class RemoteDetection:
     """One video being detected remotely. `people(n)` returns who is on frame n, waiting if needed."""
 
     def __init__(self, base_url: str, api_key: str, path: str, width: int, pose: bool,
-                 stop_event: threading.Event) -> None:
+                 stop_event: threading.Event, step: int = 1) -> None:
         self.base_url, self.path, self.width, self.pose = base_url.rstrip("/"), path, width, pose
+        self.step = max(step, 1)             # the GPU looks at one frame in `step`
         self.headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         self.stop_event = stop_event
         self.frames: dict[int, list] = {}
@@ -123,7 +124,7 @@ class RemoteDetection:
             self.stage = "uploading"
             with open(self.path, "rb") as video, \
                     httpx.Client(timeout=httpx.Timeout(600, connect=20), follow_redirects=True) as client:
-                r = client.post(f"{self.base_url}/jobs", params={"width": self.width, "pose": int(self.pose)},
+                r = client.post(f"{self.base_url}/jobs", params={"width": self.width, "pose": int(self.pose), "step": self.step},
                                 headers={**self.headers, "Content-Type": "application/octet-stream"},
                                 content=iter(lambda: video.read(1 << 20), b""))
             r.raise_for_status()

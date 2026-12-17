@@ -40,3 +40,20 @@ def test_the_same_person_long_after_is_a_new_incident():
 def test_overlap_is_about_people_standing_together():
     assert overlap(A, A) == 1.0
     assert overlap(A, BESIDE) > 0.25 and overlap(A, FAR) == 0.0
+
+
+def test_walking_means_crossing_the_picture_or_changing_size():
+    from app.incidents import is_walking
+    stand = [(100, 100, 200, 400), (104, 98, 206, 402), (98, 110, 198, 380)]       # at a shelf: shuffles, bends a little
+    cross = [(100, 100, 200, 400), (250, 100, 350, 400), (450, 100, 550, 400)]     # walks across: more than their height
+    away = [(100, 100, 220, 460), (120, 120, 210, 380), (140, 140, 200, 330)]      # walks away: shrinks by half
+    assert not is_walking(stand) and is_walking(cross) and is_walking(away)
+    assert not is_walking([]) and not is_walking([stand[0]])                        # in doubt, the person is examined
+
+
+def test_an_incident_remembers_whether_someone_standing_still_was_flagged():
+    inc = Incidents()
+    a, _ = inc.add(10.0, 3.0, 1, A, walking=True)
+    assert a["still"] is False                       # only seen while walking: a walker filter would lose it
+    inc.add(12.0, 3.0, 1, A, walking=False)
+    assert a["still"] is True

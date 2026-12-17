@@ -24,7 +24,12 @@ Options (environment variables at deploy time):
                          The smaller Qwen/Qwen3-VL-8B-Instruct runs on an L40S (48 GB) and wakes faster,
                          but misses most concealment gestures on security footage: on the same store
                          video it flagged 1 theft where the 30B model flagged more than 5.
+                         Economy: Qwen/Qwen3-VL-30B-A3B-Instruct-FP8 (the same model stored in 8 bits,
+                         32 GB) on an L40S, about 22% cheaper per second and half as much to load at
+                         each wake-up. `./scripts/modal-deploy.sh --economy` deploys it; scan your
+                         reference video afterwards to check it finds the same thefts.
     FS_MODAL_DETECT_GPU  GPU of the detector     (default L4)
+    FS_MODAL_DETECT_IDLE_MIN  minutes the detector stays awake after its last request (default 2)
     FS_MODAL_IDLE_MIN    minutes kept awake after the last request (default 5; keep FS_VLM_IDLE_MIN equal)
 """
 import os
@@ -37,6 +42,7 @@ import modal
 MODEL = os.environ.get("FS_MODAL_MODEL", "Qwen/Qwen3-VL-30B-A3B-Instruct")
 GPU = os.environ.get("FS_MODAL_GPU", "A100-80GB")
 DETECT_GPU = os.environ.get("FS_MODAL_DETECT_GPU", "L4")
+DETECT_IDLE_MINUTES = int(os.environ.get("FS_MODAL_DETECT_IDLE_MIN", "2"))   # it restarts quickly: no need to keep it
 BACKEND = Path(__file__).resolve().parent.parent / "backend"
 IDLE_MINUTES = int(os.environ.get("FS_MODAL_IDLE_MIN", "5"))
 PORT = 8000
@@ -113,7 +119,7 @@ detect_image = (
     gpu=DETECT_GPU,
     min_containers=0,
     max_containers=1,                         # a scan keeps talking to the machine that holds its results
-    scaledown_window=IDLE_MINUTES * MINUTES,
+    scaledown_window=DETECT_IDLE_MINUTES * MINUTES,
     timeout=60 * MINUTES,
     secrets=[modal.Secret.from_name("framesense-vlm")],
 )

@@ -32,13 +32,33 @@ def overlap(a: tuple, b: tuple) -> float:
     return w * h / smaller if smaller > 0 else 0.0
 
 
+def is_walking(boxes: list[tuple]) -> bool:
+    """True when a person only passes through: over the clip they travel more than their own height
+    across the picture, or grow or shrink by half (walking towards or away from the camera).
+
+    Someone standing at a shelf, bending, turning or shuffling is not walking. With fewer than two
+    sightings the answer is False: when in doubt the person is examined.
+    """
+    if len(boxes) < 2:
+        return False
+    first, last = boxes[0], boxes[-1]
+    h0, h1 = first[3] - first[1], last[3] - last[1]
+    if h0 <= 0 or h1 <= 0:
+        return False
+    dx = (last[0] + last[2]) / 2 - (first[0] + first[2]) / 2
+    dy = (last[1] + last[3]) / 2 - (first[1] + first[3]) / 2
+    travelled = (dx * dx + dy * dy) ** 0.5 / ((h0 + h1) / 2)
+    return travelled > 1.0 or max(h0, h1) / min(h0, h1) > 1.5
+
+
 class Incidents:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self.items: list[dict] = []
         self.positives = 0
 
-    def add(self, t: float, window_s: float, subject: int | None, box: tuple | None) -> tuple[dict, bool]:
+    def add(self, t: float, window_s: float, subject: int | None, box: tuple | None,
+            walking: bool = False) -> tuple[dict, bool]:
         """Record a positive answer about `subject` for the clip ending at `t`.
 
         Returns (incident, True) when it starts a new incident, (incident, False) when it joins one.
@@ -56,12 +76,14 @@ class Incidents:
                 if same_person or same_scene:
                     inc["start"], inc["end"] = min(inc["start"], start), max(inc["end"], t)
                     inc["clips"] += 1
+                    inc["still"] = inc["still"] or not walking
                     if subject is not None:
                         inc["subjects"].add(subject)
                     if box is not None and len(inc["marks"]) < KEEP_MARKS:
                         inc["marks"].append((t, box))
                     return inc, False
-            inc = {"start": start, "end": t, "clips": 1, "alert_id": None,
+            # "still": at least one of its positive clips shows someone who is not just walking past
+            inc = {"start": start, "end": t, "clips": 1, "alert_id": None, "still": not walking,
                    "subjects": set() if subject is None else {subject},
                    "marks": [] if box is None else [(t, box)]}
             self.items.append(inc)

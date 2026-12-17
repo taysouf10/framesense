@@ -259,6 +259,11 @@ class RuleEngine:
                     out += self._leave(rule, st, tid, {})
         return out
 
+    def is_flagged(self, rule_id: int, subject: int | None) -> bool:
+        """This person has already triggered an alert for this rule: no need to look at them again."""
+        st = self.state.get(rule_id)
+        return bool(st) and subject is not None and subject in st.flagged
+
     def skipped(self) -> int:
         return sum(st.skipped for st in self.state.values())
 

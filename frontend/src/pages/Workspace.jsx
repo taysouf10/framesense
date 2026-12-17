@@ -140,6 +140,31 @@ function ScanSteps({ state, stat, engine }) {
   )
 }
 
+/* ---------------------------------------------------------------- what the scan cost */
+
+const money = (v) => (v < 0.995 ? `${Math.max(Math.round(v * 100), 1)} cent${Math.round(v * 100) > 1 ? 's' : ''}` : `$${v.toFixed(2)}`)
+
+function ScanCost({ summary }) {
+  const w = summary.walkers || {}
+  const share = Math.round((100 * (w.clips || 0)) / Math.max(summary.ai_checks + summary.saved, 1))
+  return (
+    <Box sx={{ border: `1px solid ${line}`, borderRadius: 1, p: 1.5 }}>
+      <Typography variant="subtitle2">Cost of this scan: about {money(summary.gpu_cost)} of GPU time</Typography>
+      <Typography variant="body2" color="text.secondary" sx={tabular}>
+        The GPUs then stay awake {summary.idle_cost ? `a few minutes, about ${money(summary.idle_cost)} more unless another scan follows` : 'a few minutes'}.
+        {summary.tokens_in > 0 && ` The model read ${number(summary.tokens_in)} tokens: the same work at a pay-per-use provider would be about ${money(summary.api_cost)}.`}
+        {summary.saved > 0 && ` ${number(summary.saved)} clip${summary.saved === 1 ? ' was' : 's were'} not sent to the model${w.on ? '' : ' because the person had already been flagged'}.`}
+      </Typography>
+      {!w.on && w.clips > 0 && (
+        <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, ...tabular }}>
+          Skipping people who only walk past would have saved {share}% of the clips and
+          {w.alerts_lost ? ` lost ${w.alerts_lost} of these alerts` : ' kept every alert'}. It can be switched on in the GPU page.
+        </Typography>
+      )}
+    </Box>
+  )
+}
+
 /* ---------------------------------------------------------------- one alert in the list */
 
 function AlertRow({ alert, isFile, selected, onSelect, onReview }) {
@@ -283,12 +308,15 @@ export default function Workspace({ camera, alerts, live, notify, loadCameras, s
                     </Typography>
                     <Typography variant="body2" sx={tabular}>
                       {fmtClock(summary.video_s)} of video scanned in {fmtClock(summary.took_s)}. People were looked for on
-                      {summary.detector === 'gpu' ? ` all ${number(summary.frames)} frames, on the GPU` : ` ${number(summary.frames)} frames, on this server`},
+                      {summary.detector === 'gpu'
+                        ? (summary.frames_looked < summary.frames ? ` ${number(summary.frames_looked)} of the ${number(summary.frames)} frames, on the GPU` : ` all ${number(summary.frames)} frames, on the GPU`)
+                        : ` ${number(summary.frames)} frames, on this server`},
                       and the AI examined {number(summary.ai_checks)} clip{summary.ai_checks === 1 ? '' : 's'}
                       {summary.positives > mine.length ? `; the ${summary.positives} it flagged are grouped by incident` : ''}.
                     </Typography>
                   </MuiAlert>
                 )}
+                {state === 'finished' && summary?.gpu_cost != null && <ScanCost summary={summary} />}
                 <Button variant="contained" size="large" disabled={busy}
                   startIcon={mine.length || state === 'finished' || state === 'error' ? <ReplayIcon /> : <PlayIcon />}
                   onClick={() => (isFile && mine.length ? setAsk('rescan') : start())}>

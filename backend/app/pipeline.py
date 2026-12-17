@@ -16,7 +16,8 @@ from sqlmodel import select
 from . import ai_gateway, events
 from .config import settings
 from .db import Alert, Camera, Rule, session
-from .incidents import Incidents
+from .incidents import Incidents, is_walking
+from .tuning import get_tuning
 from .hub import hub
 from .rules.engine import ActiveRule, Candidate, Observation, PersonObs, RuleEngine
 from .rules.presets import apply_current_tuning, preset_name
@@ -113,6 +114,12 @@ class CameraWorker(threading.Thread):
         self.ai_alerts = 0
         self.ai_unreadable = 0
         self.incidents = Incidents()
+        self.tuning = get_tuning()           # cost settings, read once per run
+        self.ai_saved = 0                    # clips not sent: person already flagged, or only walking past
+        self.walk_clips = 0                  # clips showing someone who only walks through the picture
+        self.tokens_in = 0
+        self.tokens_out = 0
+        self.detect_stats: dict = {}
         self.checks: list[list] = []         # [time in the video, 0 nothing | 1 alert | 2 unreadable answer]
         self._ai_failed: str | None = None
         self._last_live_encode = 0.0
@@ -229,7 +236,7 @@ class CameraWorker(threading.Thread):
                 ai_gateway.wake()            # starts now, so the model loads while people are being found
             except ai_gateway.AIError:
                 pass
-        remote = self._remote_detection()
+        remote = self._remote_detection(src_fps)
         if needs_ai and not self._wait_for_ai():      # an on-demand GPU is started and tested first
             if remote:
                 remote.cancel()
@@ -264,7 +271,8 @@ class CameraWorker(threading.Thread):
         if self._ai_failed:
             self.status["detail"] = f"Scan stopped at {fmt_clock(index / src_fps)} of the video: {self._ai_failed}."
         else:
-            where = "every frame checked for people on the GPU" if remote else (
+            where = (("every frame" if remote.step == 1 else f"{src_fps / remote.step:.0f} frames per second")
+                     + " checked for people on the GPU") if remote else (
                 "every frame checked for people" if settings.scan_fps <= 0 else
                 f"checked for people {settings.scan_fps:g} times per second of video")
             self.status.update(progress=1.0, detail=(
@@ -276,14 +284,25 @@ class CameraWorker(threading.Thread):
         for inc in self.incidents.items:             # final counts, for answers that came in before their alert existed
             self._save_incident(inc)
         hub.publish({"type": "changed", "scope": "alerts"})
+        gpu_cost = took * (settings.price_model_gpu_s + (settings.price_detect_gpu_s if remote else 0))
+        api_cost = (self.tokens_in * settings.price_api_in_per_m + self.tokens_out * settings.price_api_out_per_m) / 1e6
         self.status.update(summary={"took_s": round(took), "video_s": round(index / src_fps), "frames": index,
+                                    "frames_looked": index // (remote.step if remote else 1),
+                                    "detect": self.detect_stats, "saved": self.ai_saved,
+                                    "tokens_in": self.tokens_in, "tokens_out": self.tokens_out,
+                                    "gpu_cost": round(gpu_cost, 4), "api_cost": round(api_cost, 4),
+                                    # after the scan the model's GPU stays awake its idle time, the detector's 2 minutes
+                                    "idle_cost": round(settings.vlm_idle_min * 60 * settings.price_model_gpu_s
+                                                       + (120 * settings.price_detect_gpu_s if remote else 0), 2),
+                                    "walkers": {"on": self.tuning["skip_walkers"], "clips": self.walk_clips,
+                                                "alerts_lost": sum(1 for i in self.incidents.items if not i["still"])},
                                     "positives": self.incidents.positives,
                                     "detector": "gpu" if remote else "local", "ai_checks": self.ai_done,
                                     "alerts": self.ai_alerts, "unreadable": self.ai_unreadable})
         log.info("camera %s: %s", self.cam_id, self.status["detail"])
         return True
 
-    def _remote_detection(self) -> RemoteDetection | None:
+    def _remote_detection(self, src_fps: float) -> RemoteDetection | None:
         """The GPU detection service for this scan, started, or None to detect on this machine."""
         if not settings.remote_detect:
             return None
@@ -291,8 +310,10 @@ class CameraWorker(threading.Thread):
         url = service_url(cfg["base_url"])
         if not url:
             return None
+        fps = self.tuning["detect_fps"]
         remote = RemoteDetection(url, cfg.get("api_key") or "", self.source, settings.live_width,
-                                 self.need_pose, self.stop_event)
+                                 self.need_pose, self.stop_event,
+                                 step=max(1, round(src_fps / fps)) if fps else 1)
         self._set_state("waking", "Starting the GPU that finds people")
         if not remote.available():
             self.status["detector"] = "local"
@@ -308,16 +329,23 @@ class CameraWorker(threading.Thread):
         Every frame goes through the rules; only some are turned into pictures (for the model, the
         extracts and the view on screen), which is what lets this run much faster than the video.
         """
-        keep_every = max(1, round(src_fps / settings.store_fps)) if settings.store_fps > 0 else 1
+        step = remote.step                   # the GPU looked at one frame in `step`
+        looked_fps = src_fps / step
+        keep_every = max(1, round(looked_fps / settings.store_fps)) if settings.store_fps > 0 else 1
         index = 0
         while not self.stop_event.is_set() and not self._ai_failed:
+            if index % step:                 # a frame the GPU did not look at: nothing to do with it
+                if not cap.grab():
+                    break
+                index += 1
+                continue
             try:
                 people = remote.people(index + 1)
             except RemoteDetectionError as e:
                 if not self.stop_event.is_set():
                     self._ai_failed = str(e)
                 break
-            if index % keep_every == 0:
+            if (index // step) % keep_every == 0:
                 ok, frame = cap.read()
             else:
                 ok, frame = cap.grab(), None
@@ -330,6 +358,11 @@ class CameraWorker(threading.Thread):
                                speed=round(t / elapsed, 1) if elapsed > 1 else None,
                                detect_progress=remote.progress())
             self._process(frame, t, people)
+        if remote.elapsed_s:
+            self.detect_stats = {"frames": remote.covered // step, "seconds": remote.elapsed_s,
+                                 "fps": round(remote.covered / step / remote.elapsed_s)}
+            log.info("camera %s: GPU looked for people on %s frames in %.1f s (%s frames/s)", self.cam_id,
+                     self.detect_stats["frames"], remote.elapsed_s, self.detect_stats["fps"])
         return index
 
     def _scan_here(self, cap: cv2.VideoCapture, src_fps: float, total: int, started: float) -> int:
@@ -497,6 +530,9 @@ class CameraWorker(threading.Thread):
         frames, fps = self._clip()
         details = {"metrics": c.metrics, "held_s": c.held_s, "subject": c.subject}
         box = self._box_at(c.subject, c.t)
+        walking = self._walking(c)
+        if walking:
+            self.walk_clips += 1
 
         def fire(ai):
             self.ai_alerts += 1 if c.needs_vlm else 0
@@ -520,6 +556,11 @@ class CameraWorker(threading.Thread):
             except ai_gateway.AIError:
                 pass
             ai_ok = False
+        if ai_ok and walking and self.tuning["skip_walkers"]:
+            # cost setting: someone who only walks through the picture is not shown to the model
+            self.ai_saved += 1
+            self.engine.vlm_result(c.rule.id, False, c.t, c.subject)
+            return
         if ai_ok and time.monotonic() >= self._ai_backoff_until:
             images = self._vlm_images(d.vlm, c.subject, c.t if c.window_s else None, c.window_s)
             if self.scan:
@@ -531,7 +572,7 @@ class CameraWorker(threading.Thread):
                         return
             with self._ai_lock:
                 self.ai_pending += 1
-            ai_pool.submit(self._vlm_job, c, images, fire, box)
+            ai_pool.submit(self._vlm_job, c, images, fire, box, walking)
         elif d.vlm.required:
             self.engine.vlm_result(c.rule.id, False, c.t, c.subject)
             if self.scan:      # a scan that cannot ask the model would report "nothing found" wrongly
@@ -543,6 +584,13 @@ class CameraWorker(threading.Thread):
         else:
             self.engine.vlm_result(c.rule.id, True, c.t, c.subject)
             fire({"skipped": True, "explanation": "AI engine unavailable: alert not confirmed by the AI"})
+
+    def _walking(self, c: Candidate) -> bool:
+        """Does this clip show someone who only passes through? (see incidents.is_walking)"""
+        if c.subject is None or not c.window_s:
+            return False
+        return is_walking([e[2][c.subject] for e in list(self.ring)
+                           if c.t - c.window_s <= e[0] <= c.t + 1e-6 and c.subject in e[2]])
 
     def _box_at(self, subject: int | None, t: float) -> tuple | None:
         """Where the person was on screen around time t, from the pictures kept."""
@@ -563,16 +611,25 @@ class CameraWorker(threading.Thread):
                 s.add(row)
                 s.commit()
 
-    def _vlm_job(self, c: Candidate, images: list[np.ndarray], fire, box: tuple | None = None) -> None:
+    def _vlm_job(self, c: Candidate, images: list[np.ndarray], fire, box: tuple | None = None,
+                 walking: bool = False) -> None:
+        examined = True
         try:
-            self._vlm_check(c, images, fire, box)
+            if self.engine.is_flagged(c.rule.id, c.subject):
+                # an earlier clip of this person raised the alert while this one was waiting:
+                # the answer could only repeat it, so the model is not asked
+                examined = False
+                self.engine.vlm_result(c.rule.id, False, c.t, c.subject)
+            else:
+                self._vlm_check(c, images, fire, box, walking)
         except Exception:
             log.exception("AI check crashed")
             self.engine.vlm_result(c.rule.id, False, c.t, c.subject)
         finally:
             with self._ai_lock:
                 self.ai_pending -= 1
-                self.ai_done += 1
+                self.ai_done += 1 if examined else 0
+                self.ai_saved += 0 if examined else 1
             if self.scan:
                 self._ai_slots.release()
 
@@ -595,7 +652,8 @@ class CameraWorker(threading.Thread):
                 raise
             return ai_gateway.analyze(v.prompt, images)
 
-    def _vlm_check(self, c: Candidate, images: list[np.ndarray], fire, box: tuple | None = None) -> None:
+    def _vlm_check(self, c: Candidate, images: list[np.ndarray], fire, box: tuple | None = None,
+                   walking: bool = False) -> None:
         v = c.rule.definition.vlm
         try:
             result = self._analyze(v, images)
@@ -624,6 +682,9 @@ class CameraWorker(threading.Thread):
                 fire({"error": str(e), "explanation": "AI analysis failed: alert not confirmed by the AI"})
             return
         self.status["detail"] = ""
+        with self._ai_lock:
+            self.tokens_in += result.get("tokens_in", 0)
+            self.tokens_out += result.get("tokens_out", 0)
         positive = result["detected"] and result["confidence"] >= v.min_confidence
         log.info("AI check %s cam=%s t=%.1f person=%s -> %s (detected=%s conf=%.2f, %s img, %.1fs) %s",
                  c.rule.use_case, self.cam_id, c.t, c.subject, "ALERT" if positive else "nothing",
@@ -637,7 +698,7 @@ class CameraWorker(threading.Thread):
         if not positive:
             return
         # one act is usually flagged by several clips: only the first raises an alert, the others join it
-        inc, new = self.incidents.add(c.t, c.window_s or 0.0, c.subject, box)
+        inc, new = self.incidents.add(c.t, c.window_s or 0.0, c.subject, box, walking)
         if new:
             inc["alert_id"] = fire(result).id
         self._save_incident(inc)

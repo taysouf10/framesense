@@ -7,10 +7,23 @@
 # access key, deploys gpu/qwen_vlm.py and prints the three values to paste in FrameSense.
 # Safe to run again: the same key is reused, the deployment is updated.
 #   ./scripts/modal-deploy.sh --new-key     replace the access key
+#   ./scripts/modal-deploy.sh --economy     the same model stored in 8 bits on a cheaper GPU (about 22% less per
+#                                           second, quicker wake-ups). Scan your reference video afterwards: if it
+#                                           finds the same thefts, keep it; if not, run the script again without
+#                                           the option to go back.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 KEY_FILE="gpu/.modal-key"      # stays on this computer (ignored by git)
+NEW_KEY=0
+for arg in "$@"; do
+  case "$arg" in
+    --new-key) NEW_KEY=1 ;;
+    --economy) export FS_MODAL_MODEL="Qwen/Qwen3-VL-30B-A3B-Instruct-FP8" FS_MODAL_GPU="L40S"; PROFILE="economy (8-bit model on an L40S)" ;;
+    *) echo "Unknown option: $arg"; exit 1 ;;
+  esac
+done
+PROFILE="${PROFILE:-standard (full model on an A100 80 GB)}"
 step() { printf "\n\033[1m%s\033[0m\n" "$1"; }
 
 step "1/4  Modal tool"
@@ -57,7 +70,7 @@ else
 fi
 
 step "3/4  Access key"
-if [ "${1:-}" = "--new-key" ] || [ ! -s "$KEY_FILE" ]; then
+if [ "$NEW_KEY" = 1 ] || [ ! -s "$KEY_FILE" ]; then
   "$PY" -c "import secrets; print('fs-' + secrets.token_urlsafe(32))" > "$KEY_FILE"
   chmod 600 "$KEY_FILE"
   echo "New key created."
@@ -68,7 +81,7 @@ KEY="$(cat "$KEY_FILE")"
 "$PY" -m modal secret create --force framesense-vlm "VLM_API_KEY=$KEY" >/dev/null
 echo "Key stored on Modal (secret framesense-vlm)."
 
-step "4/4  Deploy"
+step "4/4  Deploy: $PROFILE"
 LOG="$(mktemp)"
 "$PY" -m modal deploy gpu/qwen_vlm.py 2>&1 | tee "$LOG"
 URL="$(grep -Eo 'https://[A-Za-z0-9.-]+\.modal\.run' "$LOG" | grep -- '-serve' | tail -1 || true)"
