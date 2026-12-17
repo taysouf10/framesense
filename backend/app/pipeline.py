@@ -15,7 +15,8 @@ from sqlmodel import select
 
 from . import ai_gateway, events
 from .config import settings
-from .db import Camera, Rule, session
+from .db import Alert, Camera, Rule, session
+from .incidents import Incidents
 from .hub import hub
 from .rules.engine import ActiveRule, Candidate, Observation, PersonObs, RuleEngine
 from .rules.presets import apply_current_tuning, preset_name
@@ -111,6 +112,7 @@ class CameraWorker(threading.Thread):
         self.ai_done = 0
         self.ai_alerts = 0
         self.ai_unreadable = 0
+        self.incidents = Incidents()
         self.checks: list[list] = []         # [time in the video, 0 nothing | 1 alert | 2 unreadable answer]
         self._ai_failed: str | None = None
         self._last_live_encode = 0.0
@@ -269,8 +271,13 @@ class CameraWorker(threading.Thread):
                 f"Scan complete in {took:.0f} s: {fmt_clock(index / src_fps)} of video, {where}, "
                 f"{self.ai_done} AI check{'' if self.ai_done == 1 else 's'}"
                 f"{f' ({self.ai_unreadable} with an unreadable answer)' if self.ai_unreadable else ''}, "
+                f"{self.incidents.positives} flagged, grouped into "
                 f"{self.ai_alerts} alert{'' if self.ai_alerts == 1 else 's'}"))
+        for inc in self.incidents.items:             # final counts, for answers that came in before their alert existed
+            self._save_incident(inc)
+        hub.publish({"type": "changed", "scope": "alerts"})
         self.status.update(summary={"took_s": round(took), "video_s": round(index / src_fps), "frames": index,
+                                    "positives": self.incidents.positives,
                                     "detector": "gpu" if remote else "local", "ai_checks": self.ai_done,
                                     "alerts": self.ai_alerts, "unreadable": self.ai_unreadable})
         log.info("camera %s: %s", self.cam_id, self.status["detail"])
@@ -489,6 +496,7 @@ class CameraWorker(threading.Thread):
         d = c.rule.definition
         frames, fps = self._clip()
         details = {"metrics": c.metrics, "held_s": c.held_s, "subject": c.subject}
+        box = self._box_at(c.subject, c.t)
 
         def fire(ai):
             self.ai_alerts += 1 if c.needs_vlm else 0
@@ -523,7 +531,7 @@ class CameraWorker(threading.Thread):
                         return
             with self._ai_lock:
                 self.ai_pending += 1
-            ai_pool.submit(self._vlm_job, c, images, fire)
+            ai_pool.submit(self._vlm_job, c, images, fire, box)
         elif d.vlm.required:
             self.engine.vlm_result(c.rule.id, False, c.t, c.subject)
             if self.scan:      # a scan that cannot ask the model would report "nothing found" wrongly
@@ -536,9 +544,28 @@ class CameraWorker(threading.Thread):
             self.engine.vlm_result(c.rule.id, True, c.t, c.subject)
             fire({"skipped": True, "explanation": "AI engine unavailable: alert not confirmed by the AI"})
 
-    def _vlm_job(self, c: Candidate, images: list[np.ndarray], fire) -> None:
+    def _box_at(self, subject: int | None, t: float) -> tuple | None:
+        """Where the person was on screen around time t, from the pictures kept."""
+        if subject is None:
+            return None
+        seen = [(abs(e[0] - t), e[2][subject]) for e in list(self.ring) if subject in e[2]]
+        return min(seen, key=lambda item: item[0])[1] if seen else None
+
+    def _save_incident(self, inc: dict) -> None:
+        """Write on the alert how many clips flagged the same act, and over which stretch of video."""
+        if not inc["alert_id"] or inc["clips"] < 2:
+            return
+        with session() as s:
+            row = s.get(Alert, inc["alert_id"])
+            if row:
+                row.details = {**(row.details or {}), "clips": inc["clips"],
+                               "t_from": round(max(inc["start"], 0.0), 1), "t_to": round(inc["end"], 1)}
+                s.add(row)
+                s.commit()
+
+    def _vlm_job(self, c: Candidate, images: list[np.ndarray], fire, box: tuple | None = None) -> None:
         try:
-            self._vlm_check(c, images, fire)
+            self._vlm_check(c, images, fire, box)
         except Exception:
             log.exception("AI check crashed")
             self.engine.vlm_result(c.rule.id, False, c.t, c.subject)
@@ -568,7 +595,7 @@ class CameraWorker(threading.Thread):
                 raise
             return ai_gateway.analyze(v.prompt, images)
 
-    def _vlm_check(self, c: Candidate, images: list[np.ndarray], fire) -> None:
+    def _vlm_check(self, c: Candidate, images: list[np.ndarray], fire, box: tuple | None = None) -> None:
         v = c.rule.definition.vlm
         try:
             result = self._analyze(v, images)
@@ -607,8 +634,13 @@ class CameraWorker(threading.Thread):
             self.checks.append([round(c.t, 1), 1 if positive else 0])
         hub.publish({"type": "ai_check", "camera_id": self.cam_id, "rule": c.rule.name,
                      "use_case": c.rule.use_case, "positive": positive, "video_time": round(c.t, 1), **result})
-        if positive:
-            fire(result)
+        if not positive:
+            return
+        # one act is usually flagged by several clips: only the first raises an alert, the others join it
+        inc, new = self.incidents.add(c.t, c.window_s or 0.0, c.subject, box)
+        if new:
+            inc["alert_id"] = fire(result).id
+        self._save_incident(inc)
 
     def _vlm_images(self, v: VlmStep, subject: int | None, t_end: float | None = None,
                     window_s: float | None = None) -> list[np.ndarray]:

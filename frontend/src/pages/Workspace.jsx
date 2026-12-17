@@ -160,8 +160,9 @@ function AlertRow({ alert, isFile, selected, onSelect, onReview }) {
         </Box>
       </ButtonBase>
       <Stack direction="row" spacing={1} sx={{ px: 1.5, py: 1, borderTop: `1px solid ${line}`, alignItems: 'center' }}>
-        <Typography variant="caption" color="text.secondary" flexGrow={1}>
+        <Typography variant="caption" color="text.secondary" flexGrow={1} sx={tabular}>
           {alert.ai?.confidence != null ? `AI confidence ${Math.round(alert.ai.confidence * 100)}%` : ''}
+          {alert.details?.clips > 1 ? `, flagged ${alert.details.clips} times from ${fmtClock(alert.details.t_from)} to ${fmtClock(alert.details.t_to)}` : ''}
         </Typography>
         <Button size="small" variant={alert.status === 'confirmed' ? 'contained' : 'outlined'} color="error"
           onClick={() => onReview(alert, alert.status === 'confirmed' ? 'new' : 'confirmed')}>
@@ -283,7 +284,8 @@ export default function Workspace({ camera, alerts, live, notify, loadCameras, s
                     <Typography variant="body2" sx={tabular}>
                       {fmtClock(summary.video_s)} of video scanned in {fmtClock(summary.took_s)}. People were looked for on
                       {summary.detector === 'gpu' ? ` all ${number(summary.frames)} frames, on the GPU` : ` ${number(summary.frames)} frames, on this server`},
-                      and the AI examined {number(summary.ai_checks)} clip{summary.ai_checks === 1 ? '' : 's'}.
+                      and the AI examined {number(summary.ai_checks)} clip{summary.ai_checks === 1 ? '' : 's'}
+                      {summary.positives > mine.length ? `; the ${summary.positives} it flagged are grouped by incident` : ''}.
                     </Typography>
                   </MuiAlert>
                 )}

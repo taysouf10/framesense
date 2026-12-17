@@ -5,6 +5,7 @@ import logging
 import subprocess
 import threading
 import time
+import uuid
 
 import cv2
 import numpy as np
@@ -37,7 +38,8 @@ def write_clip(frames: list[bytes], fps: float, path) -> bool:
 def create_alert(*, rule, camera_id: int, video_time: float, snapshot: np.ndarray,
                  clip_frames: list[bytes], clip_fps: float, details: dict, ai: dict | None) -> Alert:
     d = rule.definition
-    stamp = f"{int(time.time() * 1000)}_{camera_id}_{rule.id}"
+    # unique even when several alerts are raised in the same millisecond by parallel checks
+    stamp = f"{int(time.time() * 1000)}_{camera_id}_{rule.id}_{uuid.uuid4().hex[:6]}"
     snap_name = f"{stamp}.jpg"
     cv2.imwrite(str(settings.media_dir / snap_name), snapshot, [cv2.IMWRITE_JPEG_QUALITY, 88])
 
