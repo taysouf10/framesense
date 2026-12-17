@@ -16,7 +16,6 @@ import { amber, line, stage, tabular } from '../theme'
 import { Corners } from '../components/Mark'
 import { ZoneEditor } from './Cameras'
 
-const REVIEW = { new: 'To review', confirmed: 'Theft confirmed', rejected: 'Not a theft' }
 const REVIEW_COLOR = { new: 'warning', confirmed: 'error', rejected: 'default' }
 const number = (n) => Number(n || 0).toLocaleString('en-GB')
 
@@ -116,7 +115,7 @@ function Step({ status, title, detail, progress }) {
   )
 }
 
-function ScanSteps({ state, stat, engine }) {
+function ScanSteps({ state, stat, engine, theft }) {
   const onGpu = stat?.detector === 'gpu'
   const found = onGpu ? stat?.detect_progress : stat?.progress
   const scanning = state === 'scanning'
@@ -132,10 +131,10 @@ function ScanSteps({ state, stat, engine }) {
       <Step status={people} title="Finding people on every frame" progress={found}
         detail={people === 'pending' ? null
           : `${found != null ? `${Math.round(found * 100)}% of the video` : 'Starting'}${stat?.detector ? (onGpu ? ', on the GPU' : ', on this server') : ''}`} />
-      <Step status={checks} title="Examining each person with the AI"
+      <Step status={checks} title={theft ? 'Examining each person with the AI' : 'Asking the AI about the video'}
         detail={checks === 'pending' ? null
           : `${number(stat?.ai_done)} clip${stat?.ai_done === 1 ? '' : 's'} examined${stat?.ai_pending ? `, ${stat.ai_pending} waiting` : ''}`
-            + `${stat?.ai_alerts ? `, ${stat.ai_alerts} suspected theft${stat.ai_alerts === 1 ? '' : 's'}` : ''}`} />
+            + `${stat?.ai_alerts ? `, ${stat.ai_alerts} ${theft ? 'suspected theft' : 'alert'}${stat.ai_alerts === 1 ? '' : 's'}` : ''}`} />
     </Stack>
   )
 }
@@ -335,7 +334,7 @@ export default function Workspace({ camera, alerts, live, notify, loadCameras, s
             )}
             {active && (
               <Stack spacing={2.5}>
-                {isFile ? <ScanSteps state={state} stat={stat} engine={engine} /> : (
+                {isFile ? <ScanSteps state={state} stat={stat} engine={engine} theft={theft} /> : (
                   <Box>
                     <Typography fontWeight={600}>{state === 'running' ? 'Watching' : state === 'reconnecting' ? 'Reconnecting to the camera' : 'Starting'}</Typography>
                     <Typography variant="body2" color="text.secondary" sx={tabular}>

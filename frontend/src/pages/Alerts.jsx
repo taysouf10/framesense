@@ -5,7 +5,13 @@ import {
 import { api, fmtClock, fmtTime } from '../api'
 import { stage, tabular } from '../theme'
 
-const STATUS = { new: 'To review', confirmed: 'Theft confirmed', rejected: 'Not a theft' }
+// The words follow what the rule looks for: only a shoplifting alert is called a theft.
+const isTheft = (alert) => alert.use_case === 'VOL-01'
+const statusLabel = (alert) => ({
+  new: 'To review',
+  confirmed: isTheft(alert) ? 'Theft confirmed' : 'Confirmed',
+  rejected: isTheft(alert) ? 'Not a theft' : 'Dismissed',
+}[alert.status])
 const STATUS_COLOR = { new: 'warning', confirmed: 'error', rejected: 'default' }
 
 function AlertCard({ alert, camera, onReview, onOpen }) {
@@ -28,7 +34,7 @@ function AlertCard({ alert, camera, onReview, onOpen }) {
       </Box>
       <Box sx={{ p: 2, flexGrow: 1 }}>
         <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
-          <Chip size="small" color={STATUS_COLOR[alert.status]} variant={alert.status === 'new' ? 'filled' : 'outlined'} label={STATUS[alert.status]} />
+          <Chip size="small" color={STATUS_COLOR[alert.status]} variant={alert.status === 'new' ? 'filled' : 'outlined'} label={statusLabel(alert)} />
           <Typography variant="body2" color="text.secondary" sx={tabular}>
             {isFile ? `at ${fmtClock(alert.video_time)} of the video` : fmtTime(alert.created_at)}
           </Typography>
@@ -45,11 +51,11 @@ function AlertCard({ alert, camera, onReview, onOpen }) {
         </Typography>
         <Button size="small" color="error" variant={alert.status === 'confirmed' ? 'contained' : 'outlined'}
           onClick={() => onReview(alert, alert.status === 'confirmed' ? 'new' : 'confirmed')}>
-          {alert.status === 'confirmed' ? 'Confirmed' : 'Confirm theft'}
+          {alert.status === 'confirmed' ? 'Confirmed' : isTheft(alert) ? 'Confirm theft' : 'Confirm'}
         </Button>
         <Button size="small" color="inherit" variant={alert.status === 'rejected' ? 'contained' : 'outlined'}
           onClick={() => onReview(alert, alert.status === 'rejected' ? 'new' : 'rejected')}>
-          Not a theft
+          {isTheft(alert) ? 'Not a theft' : 'Dismiss'}
         </Button>
       </Stack>
     </Card>
@@ -74,9 +80,9 @@ export default function Alerts({ alerts, cameras, setAlerts, notify, open }) {
         <Box flexGrow={1}>
           <Typography variant="h4">Alerts</Typography>
           <Typography color="text.secondary">
-            {alerts.length === 0 ? 'Suspected thefts from every video and camera arrive here for your review.'
-              : reviewed ? `${count('confirmed')} of the ${reviewed} alerts you reviewed were real thefts.`
-                : 'An alert is a suspicion. Play the extract, then confirm or dismiss it.'}
+            {alerts.length === 0 ? 'Everything your rules flag, on every video and camera, arrives here for your review.'
+              : reviewed ? `You confirmed ${count('confirmed')} of the ${reviewed} alerts you reviewed.`
+                : 'An alert is what the AI thinks it saw. Play the extract, then confirm or dismiss it.'}
           </Typography>
         </Box>
         <ToggleButtonGroup exclusive size="small" value={status} onChange={(_, v) => v && setStatus(v)} sx={{ bgcolor: 'background.paper' }}>

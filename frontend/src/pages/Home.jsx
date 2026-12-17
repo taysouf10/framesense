@@ -106,7 +106,7 @@ export default function Home({ cameras, alerts, live, open, notify, loadCameras,
       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} alignItems={{ sm: 'center' }}>
         <Box flexGrow={1}>
           <Typography variant="h4">Videos</Typography>
-          <Typography color="text.secondary">Recordings and live cameras checked for shoplifting.</Typography>
+          <Typography color="text.secondary">Recordings and live cameras, and what was found in them.</Typography>
         </Box>
         {!empty && (
           <Stack direction="row" spacing={1}>
