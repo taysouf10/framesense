@@ -42,7 +42,12 @@ async def _idle_watcher() -> None:
 async def lifespan(app: FastAPI):
     hub.loop = asyncio.get_running_loop()
     from .ai_gateway import ai_config
-    from .db import get_setting, set_setting
+    from .db import get_setting, reset_all, set_setting
+    marker = settings.data_dir / ".reset-done"
+    if settings.reset_token and (marker.read_text().strip() if marker.exists() else "") != settings.reset_token:
+        # a fresh start asked for by setting FS_RESET_TOKEN: done once per value of the token
+        log.warning("Reset: all data deleted %s", reset_all(keep_ai_settings=True))
+        marker.write_text(settings.reset_token)
     if "openrouter.ai" in (get_setting("ai").get("base_url") or ""):
         set_setting("ai", {})      # settings saved for the hosted provider used before version 4
         log.info("AI settings of the former hosted provider removed")

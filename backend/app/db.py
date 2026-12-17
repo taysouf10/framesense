@@ -3,7 +3,8 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from sqlalchemy import JSON, Column
-from sqlmodel import Field, Session, SQLModel, create_engine
+from sqlalchemy import text
+from sqlmodel import Field, Session, SQLModel, create_engine, select
 
 from .config import settings
 
@@ -88,3 +89,34 @@ def set_setting(key: str, value: dict) -> None:
         row.value = value
         s.add(row)
         s.commit()
+
+
+def reset_all(keep_ai_settings: bool = True) -> dict:
+    """Delete every camera, video, zone, rule, alert, snapshot and extract. Cannot be undone."""
+    import shutil
+    from sqlmodel import delete
+
+    with session() as s:
+        counts = {"cameras": len(s.exec(select(Camera)).all()), "rules": len(s.exec(select(Rule)).all()),
+                  "alerts": len(s.exec(select(Alert)).all())}
+        s.exec(delete(Alert))
+        s.exec(delete(Rule))
+        s.exec(delete(Camera))
+        for row in s.exec(select(Setting)).all():
+            if not (keep_ai_settings and row.key == "ai"):
+                s.delete(row)
+        s.commit()
+        # ids start again from 1
+        try:
+            s.exec(text("DELETE FROM sqlite_sequence"))
+            s.commit()
+        except Exception:
+            s.rollback()
+    files = 0
+    for folder in (settings.videos_dir, settings.media_dir, settings.refs_dir):
+        for item in folder.glob("*"):
+            files += 1
+            shutil.rmtree(item) if item.is_dir() else item.unlink()
+    with engine.connect() as c:
+        c.exec_driver_sql("VACUUM")
+    return {**counts, "files": files}

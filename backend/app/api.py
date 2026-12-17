@@ -5,9 +5,11 @@ import asyncio
 import re
 import shutil
 import time
+from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlparse
 
+import cv2
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -56,7 +58,36 @@ def _camera_out(cam: Camera) -> dict:
     data["source"] = re.sub(r"//[^/@]+@", "//***@", cam.source) if cam.kind != "file" else cam.source.split("/")[-1]
     data["references"] = [z["name"] for z in cam.zones or [] if ref_path(cam.id, z["name"]).exists()]
     data["rules"] = _active_rules(cam.id)        # what a scan of this source will look for
+    data["duration_s"] = _duration(cam)
     return data
+
+
+def _delete_alerts(cam_id: int) -> int:
+    """Remove the alerts of a source with their snapshots and extracts."""
+    with session() as s:
+        rows = s.exec(select(Alert).where(Alert.camera_id == cam_id)).all()
+        for a in rows:
+            for name in (a.snapshot, a.clip):
+                if name:
+                    (settings.media_dir / name).unlink(missing_ok=True)
+            s.delete(a)
+        s.commit()
+    return len(rows)
+
+
+_durations: dict[str, float] = {}
+
+
+def _duration(cam: Camera) -> float | None:
+    """Length of a recorded video in seconds."""
+    if cam.kind != "file":
+        return None
+    if cam.source not in _durations:
+        cap = cv2.VideoCapture(cam.source, cv2.CAP_FFMPEG)
+        fps, frames = cap.get(cv2.CAP_PROP_FPS) or 0, cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
+        cap.release()
+        _durations[cam.source] = round(frames / fps, 1) if fps > 0 and frames > 0 else 0.0
+    return _durations[cam.source] or None
 
 
 def _active_rules(cam_id: int) -> list[dict]:
@@ -164,9 +195,22 @@ def start_camera(cam_id: int) -> dict:
         s.add(cam)
         s.commit()
         s.refresh(cam)
+    if cam.kind == "file" and _delete_alerts(cam_id):
+        _changed("alerts")           # a new scan replaces the results of the previous one
     manager.start(cam)
     _changed("cameras")
     return _camera_out(cam)
+
+
+@router.get("/cameras/{cam_id}/timeline")
+def camera_timeline(cam_id: int) -> dict:
+    """Where in the video the model was asked about someone, and what it answered (last scan)."""
+    with session() as s:
+        cam = s.get(Camera, cam_id)
+    if not cam:
+        raise HTTPException(404, "Camera not found")
+    worker = manager.get(cam_id)
+    return {"duration_s": _duration(cam), "checks": list(worker.checks) if worker else []}
 
 
 class QuickRuleIn(BaseModel):
@@ -255,8 +299,15 @@ def delete_camera(cam_id: int) -> dict:
             s.delete(rule)
         s.delete(cam)
         s.commit()
+    _delete_alerts(cam_id)                       # with their snapshots and extracts
+    preview_path(cam_id).unlink(missing_ok=True)
+    if cam.kind == "file":
+        video = Path(cam.source)
+        if settings.videos_dir in video.parents:
+            video.unlink(missing_ok=True)
     _changed("cameras")
     _changed("rules")
+    _changed("alerts")
     return {"ok": True}
 
 

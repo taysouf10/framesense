@@ -44,7 +44,7 @@ else
 
 # AI model: Ollama on this machine. To use your Modal GPU instead, put its address here
 # (https://<workspace>--framesense-qwen-serve.modal.run/v1), its key, and FS_VLM_MODEL=qwen-vl.
-# The same three values can also be changed in the "AI engine" tab of the interface.
+# The same three values can also be changed in the GPU page of the interface.
 FS_VLM_BASE_URL=http://localhost:11434/v1
 FS_VLM_API_KEY=ollama
 FS_VLM_MODEL=$MODEL

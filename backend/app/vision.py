@@ -71,7 +71,9 @@ class Detector:
     temporary negative id: it counts in zones immediately, but has no dwell time.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, track_fps: float | None = None) -> None:
+        """`track_fps`: frames per second fed to the tracker, when it is known (a video scanned
+        frame by frame). A lost person is then remembered for about 3 seconds of video."""
         from ultralytics import YOLO
         from ultralytics import settings as yolo_settings
 
@@ -81,16 +83,16 @@ class Detector:
             self.model = YOLO(settings.yolo_model)
             self.pose = None
         self.device = resolve_device()
+        self.track_buffer = 30 if not track_fps else max(30, round(3 * track_fps))
         self.tracker = self._new_tracker()
 
-    @staticmethod
-    def _new_tracker():
+    def _new_tracker(self):
         from ultralytics.trackers.byte_tracker import BYTETracker
         from ultralytics.utils import IterableSimpleNamespace
 
         args = IterableSimpleNamespace(
             tracker_type="bytetrack", track_high_thresh=0.25, track_low_thresh=0.1,
-            new_track_thresh=0.25, track_buffer=30, match_thresh=0.8, fuse_score=True)
+            new_track_thresh=0.25, track_buffer=self.track_buffer, match_thresh=0.8, fuse_score=True)
         try:
             return BYTETracker(args=args)
         except TypeError:                     # older library versions
@@ -124,7 +126,17 @@ class Detector:
         return out
 
     def detect(self, frame: np.ndarray, with_pose: bool = False) -> list[Person]:
-        result = self._predict(self.model, frame)
+        return self._people(self._predict(self.model, frame), frame, with_pose)
+
+    def detect_batch(self, frames: list[np.ndarray], with_pose: bool = False) -> list[list[Person]]:
+        """Consecutive frames of one video, detected together (fast on a GPU), tracked in order."""
+        if not frames:
+            return []
+        results = self.model.predict(frames, classes=[0], conf=settings.detect_conf, imgsz=settings.detect_imgsz,
+                                     device=self.device, half=str(self.device).startswith("cuda"), verbose=False)
+        return [self._people(r, f, with_pose) for r, f in zip(results, frames)]
+
+    def _people(self, result, frame: np.ndarray, with_pose: bool) -> list[Person]:
         boxes = result.boxes.cpu().numpy()
         if len(boxes) == 0:
             return []

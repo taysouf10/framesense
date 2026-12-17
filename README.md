@@ -22,13 +22,21 @@ the model proposes a JSON rule, the platform checks it can execute it, you confi
 
 | | Uploaded video (scan) | Live camera (RTSP) |
 |---|---|---|
-| Frames read | every frame, as fast as the machine allows | the latest frame, about `FS_ANALYSIS_FPS` per second |
-| Shoplifting check | each person, the whole time they are in view: a clip every 3 s of video, plus a last clip when they leave | each person in view every 2 s, on their last 3 s |
+| Finding people | on every frame, on the Modal GPU (`detect` service); on this machine if that service is not there | on the latest frame, about `FS_ANALYSIS_FPS` per second, on this machine |
+| Shoplifting check | each person, the whole time they are in view: a clip of 8 images every 2 s of video, plus a last clip when they leave | each person in view every 2 s, on their last 3 s |
 | Model slower than the video | the scan waits, nothing is skipped | the check is skipped (and counted), the stream goes on |
-| End | "Scan complete" with the number of AI checks and alerts | runs until stopped |
+| End | summary: time taken, frames checked, clips examined, alerts | runs until stopped |
 
-In both modes several AI requests run at the same time (`FS_AI_PARALLEL`, 4 by default), there is no
-minimum presence time, and a person who triggered an alert is not examined again.
+How a scan runs when the GPU services are connected:
+
+1. The model server is woken and, at the same moment, the video is sent to the detection service.
+2. The detection GPU reads every frame and returns who is where (`backend/app/detect_service.py`).
+3. The application replays the file with those results: every frame goes through the rules, ten
+   frames per second of video are kept as pictures for the model, the extracts and the screen.
+4. Each person's clips go to the model, up to `FS_AI_PARALLEL` at once.
+
+In both modes there is no minimum presence time, and a person who triggered an alert is not
+examined again.
 
 ## Architecture
 
@@ -103,13 +111,15 @@ for a real deployment that must watch cameras around the clock.
 
 One command from a Mac or Linux terminal: it installs the Modal tool, signs you in (a browser
 window opens the first time), creates the access key, deploys `gpu/qwen_vlm.py` and prints the
-three values to paste in the **AI engine** tab (address, model `qwen-vl`, key).
+three values to paste in the **GPU** page (address, model `qwen-vl`, key). It deploys two services:
+the model (`serve`) and the people detector (`detect`), which FrameSense finds by itself from the
+model's address.
 
 The GPU costs nothing while asleep. It starts on the first call, stops after five minutes without
 requests, and never runs more than one machine. It is an L40S (48 GB): on a 24 GB GPU the model
 loads but leaves too little memory to answer requests. In FrameSense:
 
-- **Wake GPU** (AI engine tab) starts it and shows the steps: wake-up call sent, GPU started and
+- **Wake GPU** (GPU page) starts it and shows the steps: wake-up call sent, GPU started and
   model loaded, test image analysed. "Ready" means a real request with an image has just been
   answered. A wake-up takes a few minutes; the very first one also downloads the model.
 - **Start the scan** on a video does the same by itself when the GPU is asleep: the card shows
@@ -117,7 +127,7 @@ loads but leaves too little memory to answer requests. In FrameSense:
   restarted in the middle of a long video, the scan wakes it again and carries on.
 - The chip at the top right shows the state at all times: asleep, waking up, ready.
 
-Raise `FS_AI_PARALLEL` to 8 or more with this server (it batches requests). Without any AI engine
+Set `FS_AI_PARALLEL` to 16 with this server (it batches requests). Without any AI engine
 the four non-theft cases still work (SEC-01 and RAY-01 alert without AI confirmation); VOL-01 does
 not run, because it never alerts without the model.
 
@@ -154,12 +164,13 @@ Settings are environment variables prefixed `FS_` (see `.env.example` and `backe
 | 3 | branch `release/v3` | A person who triggered an alert is no longer examined, everyone else is (no pause after an alert). Uploaded videos wait for Start and play once. Interface, alerts and AI answers in English. |
 | 4 | branch `release/v4` | Local AI model (Qwen3-VL 8B with Ollama on a Mac, or on Modal) instead of a hosted provider. Uploaded videos are scanned frame by frame at full speed with every moment of every person examined; live cameras are checked every 2 s. No minimum presence time. Parallel AI requests. Apple GPU support. On-demand GPU: "Wake GPU" with a readiness test, scans wake it by themselves. |
 | 5 | branch `release/v5` | Shoplifting recall: the model is asked whether concealment is *likely* (pocket, under clothing, own bag) instead of clearly visible, alerts from 50% confidence, a clip every 2 s with 8 images, each person cut out of the full-size frame and enlarged when small. A video cannot be scanned without a rule; one-click "Scan for shoplifting". Expect more alerts to review, including false ones. |
+| 6 | branch `release/v6` | Uploaded videos: people are found on every frame by a detection service on the Modal GPU, started together with the model; the application replays the video with those results, far faster than the video plays. New interface: one page per video with the scan steps, a timeline of what the AI examined and the alerts to review. A rescan replaces the previous results; deleting a video deletes its alerts and files. One-time data reset with `FS_RESET_TOKEN`. |
 
 Rules created from a use case keep their zones and thresholds in the database, but their name, alert
 text, the question asked to the AI model and its pacing come from the running code. Nothing in the database changes
 between versions, so going back is only a matter of deploying the older branch: on Railway,
 redeploy the service from the last commit of `release/v1` (or roll back to its deployment).
-The version in use is shown at the bottom of the **AI engine** tab.
+The version in use is shown at the bottom of the **GPU** page.
 
 ## Known limits of this POC
 

@@ -20,6 +20,7 @@ from .hub import hub
 from .rules.engine import ActiveRule, Candidate, Observation, PersonObs, RuleEngine
 from .rules.presets import apply_current_tuning, preset_name
 from .rules.schema import RuleDef, VlmStep
+from .remote_detect import RemoteDetection, RemoteDetectionError, service_url
 from .vision import (Detector, Person, annotate, assign_zones, zone_difference,
                      zone_occluded, zone_rect, zone_reference)
 
@@ -98,6 +99,9 @@ class CameraWorker(threading.Thread):
         self.diff_zones: set[str] = set()
         self.need_pose = False
         self.person_crops = False
+        self._frame_size = (0, 0)
+        self._annotated: np.ndarray | None = None
+        self._annotated_t = -1.0
         self._ai_backoff_until = 0.0
         # An uploaded video is scanned from end to end as fast as possible; a camera is followed live.
         self.scan = camera.kind == "file"
@@ -107,6 +111,7 @@ class CameraWorker(threading.Thread):
         self.ai_done = 0
         self.ai_alerts = 0
         self.ai_unreadable = 0
+        self.checks: list[list] = []         # [time in the video, 0 nothing | 1 alert | 2 unreadable answer]
         self._ai_failed: str | None = None
         self._last_live_encode = 0.0
         self.zone_diff: dict[str, float | None] = {}
@@ -116,7 +121,8 @@ class CameraWorker(threading.Thread):
         self._last_wall = None
         self.status: dict = {"camera_id": self.cam_id, "state": "starting", "fps": 0.0,
                              "persons": 0, "zones": {}, "t": 0.0, "detail": "", "scan": self.scan,
-                             "progress": None, "speed": None, "ai_pending": 0, "ai_done": 0, "ai_skipped": 0}
+                             "progress": None, "speed": None, "ai_pending": 0, "ai_done": 0, "ai_skipped": 0,
+                             "ai_alerts": 0, "detector": None, "detect_progress": None, "summary": None}
         self.reload_rules()
         self.load_refs()
 
@@ -163,12 +169,14 @@ class CameraWorker(threading.Thread):
     # ------------------------------------------------------------ main loop
 
     def run(self) -> None:
-        try:
-            self.detector = Detector()
-        except Exception as e:  # model missing, torch problem...
-            log.exception("detector failed")
-            self._set_state("error", f"Vision model unavailable: {e}")
-            return
+        self.detector = None
+        if not self.scan:                # a scan picks its detector later: the GPU service, or this machine
+            try:
+                self.detector = Detector()
+            except Exception as e:  # model missing, torch problem...
+                log.exception("detector failed")
+                self._set_state("error", f"Vision model unavailable: {e}")
+                return
         backoff = 2.0
         while not self.stop_event.is_set():
             cap = _open(self.source)
@@ -202,36 +210,43 @@ class CameraWorker(threading.Thread):
         self._set_state("stopped", "")
 
     def _run_file(self, cap: cv2.VideoCapture) -> bool:
-        """Uploaded video: scanned from its first to its last frame, as fast as the machine allows.
+        """Uploaded video: scanned from its first to its last frame, as fast as the machines allow.
 
-        Nothing is paced to real time and nothing is dropped: when the AI model is slower than the
-        scan, the scan waits for it. Returns True when the scan is over.
+        People are found on every frame by the GPU detection service when there is one (the scan
+        here then only replays the file with those results), otherwise on this machine. Nothing is
+        paced to real time and nothing is dropped: when the AI model is slower than the scan, the
+        scan waits for it. Returns True when the scan is over.
         """
         src_fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
         if not 1 <= src_fps <= 120:
             src_fps = 25.0
         total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-        step = 1 if settings.scan_fps <= 0 else max(1, round(src_fps / settings.scan_fps))
-        index = 0
-        if self._needs_ai() and not self._wait_for_ai():      # an on-demand GPU is started and tested first
+        needs_ai = self._needs_ai()
+        if needs_ai and ai_gateway.ai_configured() and ai_gateway.engine_status()["state"] != "ready":
+            try:
+                ai_gateway.wake()            # starts now, so the model loads while people are being found
+            except ai_gateway.AIError:
+                pass
+        remote = self._remote_detection()
+        if needs_ai and not self._wait_for_ai():      # an on-demand GPU is started and tested first
+            if remote:
+                remote.cancel()
             if self.stop_event.is_set():
                 return False
             self.status["detail"] = f"Scan not started: {self._ai_failed}"
             log.info("camera %s: %s", self.cam_id, self.status["detail"])
             return True
+        self._set_state("running", "")
         started = time.monotonic()
-        while not self.stop_event.is_set() and not self._ai_failed:
-            for _ in range(step - 1):
-                cap.grab()
-            ok, frame = cap.read()
-            if not ok:
-                break
-            index += step
-            t = index / src_fps
-            elapsed = time.monotonic() - started
-            self.status.update(progress=round(min(index / total, 1.0), 3) if total else None,
-                               speed=round(t / elapsed, 1) if elapsed > 1 else None)
-            self._process(frame, t)
+        index = 0
+        try:
+            if remote:
+                index = self._scan_with_gpu(cap, remote, src_fps, total, started)
+            else:
+                index = self._scan_here(cap, src_fps, total, started)
+        finally:
+            if remote:
+                remote.cancel()
         if self.stop_event.is_set():
             return False
         if not self._ai_failed:
@@ -245,16 +260,89 @@ class CameraWorker(threading.Thread):
             return False
         took = time.monotonic() - started
         if self._ai_failed:
-            self.status["detail"] = (f"Scan stopped at {fmt_clock(index / src_fps)} of the video: {self._ai_failed}. "
-                                     "Start it again once the AI engine is ready.")
+            self.status["detail"] = f"Scan stopped at {fmt_clock(index / src_fps)} of the video: {self._ai_failed}."
         else:
+            where = "every frame checked for people on the GPU" if remote else (
+                "every frame checked for people" if settings.scan_fps <= 0 else
+                f"checked for people {settings.scan_fps:g} times per second of video")
             self.status.update(progress=1.0, detail=(
-                f"Scan complete in {took:.0f} s: {index / src_fps:.0f} s of video, "
+                f"Scan complete in {took:.0f} s: {fmt_clock(index / src_fps)} of video, {where}, "
                 f"{self.ai_done} AI check{'' if self.ai_done == 1 else 's'}"
                 f"{f' ({self.ai_unreadable} with an unreadable answer)' if self.ai_unreadable else ''}, "
                 f"{self.ai_alerts} alert{'' if self.ai_alerts == 1 else 's'}"))
+        self.status.update(summary={"took_s": round(took), "video_s": round(index / src_fps), "frames": index,
+                                    "detector": "gpu" if remote else "local", "ai_checks": self.ai_done,
+                                    "alerts": self.ai_alerts, "unreadable": self.ai_unreadable})
         log.info("camera %s: %s", self.cam_id, self.status["detail"])
         return True
+
+    def _remote_detection(self) -> RemoteDetection | None:
+        """The GPU detection service for this scan, started, or None to detect on this machine."""
+        if not settings.remote_detect:
+            return None
+        cfg = ai_gateway.ai_config()
+        url = service_url(cfg["base_url"])
+        if not url:
+            return None
+        remote = RemoteDetection(url, cfg.get("api_key") or "", self.source, settings.live_width,
+                                 self.need_pose, self.stop_event)
+        self._set_state("waking", "Starting the GPU that finds people")
+        if not remote.available():
+            self.status["detector"] = "local"
+            return None
+        remote.start()
+        self.status["detector"] = "gpu"
+        return remote
+
+    def _scan_with_gpu(self, cap: cv2.VideoCapture, remote: RemoteDetection, src_fps: float, total: int,
+                       started: float) -> int:
+        """Replay the file with the people the GPU found on each frame. Returns the frames read.
+
+        Every frame goes through the rules; only some are turned into pictures (for the model, the
+        extracts and the view on screen), which is what lets this run much faster than the video.
+        """
+        keep_every = max(1, round(src_fps / settings.store_fps)) if settings.store_fps > 0 else 1
+        index = 0
+        while not self.stop_event.is_set() and not self._ai_failed:
+            try:
+                people = remote.people(index + 1)
+            except RemoteDetectionError as e:
+                if not self.stop_event.is_set():
+                    self._ai_failed = str(e)
+                break
+            if index % keep_every == 0:
+                ok, frame = cap.read()
+            else:
+                ok, frame = cap.grab(), None
+            if not ok:
+                break
+            index += 1
+            t = index / src_fps
+            elapsed = time.monotonic() - started
+            self.status.update(progress=round(min(index / total, 1.0), 3) if total else None,
+                               speed=round(t / elapsed, 1) if elapsed > 1 else None,
+                               detect_progress=remote.progress())
+            self._process(frame, t, people)
+        return index
+
+    def _scan_here(self, cap: cv2.VideoCapture, src_fps: float, total: int, started: float) -> int:
+        """Detect people on this machine (its GPU if it has one). Returns the frames read."""
+        step = 1 if settings.scan_fps <= 0 else max(1, round(src_fps / settings.scan_fps))
+        self.detector = Detector(track_fps=src_fps / step)
+        index = 0
+        while not self.stop_event.is_set() and not self._ai_failed:
+            for _ in range(step - 1):
+                cap.grab()
+            ok, frame = cap.read()
+            if not ok:
+                break
+            index += step
+            t = index / src_fps
+            elapsed = time.monotonic() - started
+            self.status.update(progress=round(min(index / total, 1.0), 3) if total else None,
+                               speed=round(t / elapsed, 1) if elapsed > 1 else None)
+            self._process(frame, t)
+        return index
 
     def _run_live(self, cap: cv2.VideoCapture) -> bool:
         """Live stream: a grabber keeps only the newest frame so analysis never lags."""
@@ -289,16 +377,24 @@ class CameraWorker(threading.Thread):
 
     # ------------------------------------------------------------ one frame
 
-    def _process(self, frame: np.ndarray, t: float) -> None:
+    def _process(self, frame: np.ndarray | None, t: float, people: list[Person] | None = None) -> None:
+        """One moment of the source.
+
+        `people` given: they were found elsewhere (GPU service). `frame` None: this moment is only
+        run through the rules, no picture of it is kept.
+        """
         original = frame
-        frame = fit_frame(frame)
-        h, w = frame.shape[:2]
+        if frame is not None:
+            frame = fit_frame(frame)
+            self._frame_size = (frame.shape[1], frame.shape[0])
+        w, h = self._frame_size
         zones = self.zones
-        people = self.detector.detect(frame, with_pose=self.need_pose)
+        if people is None:
+            people = self.detector.detect(frame, with_pose=self.need_pose)
         assign_zones(people, zones, w, h)
         counts = {z["name"]: sum(1 for p in people if z["name"] in p.zones) for z in zones}
 
-        if self.diff_zones and t - self._last_diff_t >= 1.0:
+        if frame is not None and self.diff_zones and t - self._last_diff_t >= 1.0:
             self._last_diff_t = t
             for z in zones:
                 name = z["name"]
@@ -313,34 +409,35 @@ class CameraWorker(threading.Thread):
         obs = Observation(t, [PersonObs(p.tid, p.zones, p.fallen) for p in people], dict(self.zone_diff))
         candidates = self.engine.evaluate(obs)
 
-        ok, raw = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
-        # People are detected on a reduced frame, but the model is shown each person cut out of the
-        # frame at its original size (up to 1920 wide) when the source is larger: more real detail.
-        sharp = None
-        if self.person_crops and people and original.shape[1] > w * 1.1:
-            if original.shape[1] > 1920:
-                original = cv2.resize(original, (1920, round(original.shape[0] * 1920 / original.shape[1])),
-                                      interpolation=cv2.INTER_AREA)
-            ok, big = cv2.imencode(".jpg", original, [cv2.IMWRITE_JPEG_QUALITY, 88])
-            sharp = (big.tobytes(), original.shape[1] / w)
-        self.ring.append((t, raw.tobytes(), {p.tid: p.box for p in people}, sharp))
-        while self.ring and t - self.ring[0][0] > settings.clip_seconds:
-            self.ring.popleft()
-        annotated = annotate(frame, people, zones, counts)
         now = time.monotonic()
-        if not self.scan or now - self._last_live_encode >= 0.08 or self.latest_jpeg is None:
-            # a scan runs faster than anyone can watch: the view is refreshed about 12 times a second
-            self._last_live_encode = now
-            ok, live = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 75])
-            self.latest_jpeg = live.tobytes()
-            self.frame_seq += 1
-        self.latest_frame = frame
+        if frame is not None:
+            ok, raw = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
+            # People are detected on a reduced frame, but the model is shown each person cut out of the
+            # frame at its original size (up to 1920 wide) when the source is larger: more real detail.
+            sharp = None
+            if self.person_crops and people and original.shape[1] > w * 1.1:
+                if original.shape[1] > 1920:
+                    original = cv2.resize(original, (1920, round(original.shape[0] * 1920 / original.shape[1])),
+                                          interpolation=cv2.INTER_AREA)
+                ok, big = cv2.imencode(".jpg", original, [cv2.IMWRITE_JPEG_QUALITY, 88])
+                sharp = (big.tobytes(), original.shape[1] / w)
+            self.ring.append((t, raw.tobytes(), {p.tid: p.box for p in people}, sharp))
+            while self.ring and t - self.ring[0][0] > settings.clip_seconds:
+                self.ring.popleft()
+            if not self.scan or candidates or now - self._last_live_encode >= 0.08 or self.latest_jpeg is None:
+                # a scan runs faster than anyone can watch: the view is refreshed about 12 times a second
+                self._annotated, self._annotated_t = annotate(frame, people, zones, counts), t
+                self._last_live_encode = now
+                ok, live = cv2.imencode(".jpg", self._annotated, [cv2.IMWRITE_JPEG_QUALITY, 75])
+                self.latest_jpeg = live.tobytes()
+                self.frame_seq += 1
+            self.latest_frame = frame
 
         for c in candidates:
-            # a clip about someone who has just left is illustrated by a frame in which they were there
-            self._on_candidate(c, annotated if c.t >= t - 0.3 else self._snapshot_at(c.t))
+            # illustrated by the current picture when there is one, otherwise by the closest one kept
+            recent = self._annotated is not None and abs(self._annotated_t - c.t) <= 0.3
+            self._on_candidate(c, self._annotated if recent else self._snapshot_at(c.t))
 
-        now = time.monotonic()
         if self._last_wall is not None:
             self._fps = 0.9 * self._fps + 0.1 / max(now - self._last_wall, 1e-3)
         self._last_wall = now
@@ -369,7 +466,8 @@ class CameraWorker(threading.Thread):
 
     def _publish_stats(self) -> None:
         self._last_stats = time.monotonic()
-        self.status.update(ai_pending=self.ai_pending, ai_done=self.ai_done, ai_skipped=self.engine.skipped())
+        self.status.update(ai_pending=self.ai_pending, ai_done=self.ai_done, ai_skipped=self.engine.skipped(),
+                           ai_alerts=self.ai_alerts)
         hub.publish({"type": "stats", **self.status})
 
     def _snapshot_at(self, t: float) -> np.ndarray:
@@ -429,7 +527,7 @@ class CameraWorker(threading.Thread):
         elif d.vlm.required:
             self.engine.vlm_result(c.rule.id, False, c.t, c.subject)
             if self.scan:      # a scan that cannot ask the model would report "nothing found" wrongly
-                self._ai_failed = self._ai_failed or "no AI engine is configured (see the AI engine tab)"
+                self._ai_failed = self._ai_failed or "no AI engine is configured (see the GPU page)"
             elif not ai_gateway.accepting():
                 self.status["detail"] = "Waking the GPU: AI checks start as soon as it is ready"
             else:
@@ -479,6 +577,7 @@ class CameraWorker(threading.Thread):
             log.warning("AI check %s cam=%s t=%.1f person=%s -> unreadable answer: %s",
                         c.rule.use_case, self.cam_id, c.t, c.subject, e)
             self.ai_unreadable += 1
+            self.checks.append([round(c.t, 1), 2])
             self.engine.vlm_result(c.rule.id, False, c.t, c.subject)
             hub.publish({"type": "ai_check", "camera_id": self.cam_id, "rule": c.rule.name,
                          "use_case": c.rule.use_case, "error": str(e)})
@@ -504,6 +603,8 @@ class CameraWorker(threading.Thread):
                  result["detected"], result["confidence"], result["images"], result["latency_s"],
                  result["explanation"][:160])
         self.engine.vlm_result(c.rule.id, positive, c.t, c.subject)
+        if len(self.checks) < 5000:
+            self.checks.append([round(c.t, 1), 1 if positive else 0])
         hub.publish({"type": "ai_check", "camera_id": self.cam_id, "rule": c.rule.name,
                      "use_case": c.rule.use_case, "positive": positive, "video_time": round(c.t, 1), **result})
         if positive:

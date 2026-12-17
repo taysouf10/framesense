@@ -26,7 +26,7 @@ ANALYSIS_SYSTEM = (
     "You are a video-surveillance analyst for retail stores. "
     "You describe what the images show, without judging people's intentions. "
     'Answer only with a JSON object: {"detected": true|false, "confidence": number between 0 and 1, '
-    '"explanation": "one sentence in English describing what is visible"}.'
+    '"explanation": "one short sentence in English (25 words at most) describing what is visible"}.'
 )
 
 RULE_SYSTEM = """You convert an instruction written in plain language into a video-surveillance rule in JSON.
@@ -171,7 +171,8 @@ def engine_status() -> dict:
     else:
         state = "asleep"
     host = urlparse(cfg["base_url"]).hostname or ""
-    return {**out, "state": state, "idle_min": settings.vlm_idle_min, "model": cfg["model"],
+    from .remote_detect import service_url
+    return {**out, "state": state, "gpu_detection": bool(settings.remote_detect and service_url(cfg["base_url"])), "idle_min": settings.vlm_idle_min, "model": cfg["model"],
             "elapsed_s": round(now - started) if state in ("waking", "testing") else None,
             "sleeps_in_s": round(idle_s - (now - _last_ok)) if state == "ready" else None,
             "local": host in ("localhost", "127.0.0.1", "::1", "host.docker.internal")}
@@ -194,9 +195,24 @@ def wake() -> dict:
                                message="Wake-up call sent. Starting the GPU and loading the model")
             _wake_thread = threading.Thread(target=_wake_job, args=(_generation,), name="ai-wake", daemon=True)
             _wake_thread.start()
+            threading.Thread(target=_warm_detection, name="detect-warm", daemon=True).start()
     status = engine_status()
     hub.publish({"type": "ai_engine", **status})
     return status
+
+
+def _warm_detection() -> None:
+    """Start the GPU that finds people at the same time as the model, so a scan does not wait for it."""
+    from .remote_detect import service_url
+    cfg = ai_config()
+    url = service_url(cfg["base_url"])
+    if not url or not settings.remote_detect:
+        return
+    headers = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg.get("api_key") else {}
+    try:
+        httpx.get(f"{url}/health", headers=headers, timeout=httpx.Timeout(140, connect=10), follow_redirects=True)
+    except httpx.HTTPError:
+        pass            # only a head start: the scan checks again and falls back if it is not there
 
 
 def ensure_ready(stop_event: threading.Event | None = None) -> tuple[bool, str]:
@@ -205,7 +221,7 @@ def ensure_ready(stop_event: threading.Event | None = None) -> tuple[bool, str]:
     if state == "ready":
         return True, ""
     if state == "off":
-        return False, "no AI engine is configured (see the AI engine tab)"
+        return False, "no AI engine is configured (see the GPU page)"
     try:
         wake()
     except AIError as e:
@@ -333,7 +349,7 @@ def analyze(prompt: str, images: list[np.ndarray], timeout: float | None = None)
     content: list[dict] = [{"type": "text", "text": prompt}]
     content += [{"type": "image_url", "image_url": {"url": _encode(img)}} for img in images]
     text, latency, model = _chat([{"role": "system", "content": ANALYSIS_SYSTEM},
-                                  {"role": "user", "content": content}], timeout=timeout)
+                                  {"role": "user", "content": content}], max_tokens=200, timeout=timeout)
     data = extract_json(text)
     detected = data.get("detected")
     if isinstance(detected, str):

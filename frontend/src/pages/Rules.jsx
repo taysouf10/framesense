@@ -148,24 +148,32 @@ export default function Rules({ cameras, notify, rulesVersion }) {
   }
 
   return (
-    <Stack spacing={2}>
-      <Stack direction="row" alignItems="center" spacing={1} flexWrap="wrap" useFlexGap>
-        <Typography variant="h6" sx={{ flexGrow: 1 }}>Business rules</Typography>
-        <Button variant="outlined" disabled={!cameras.length || !presets} onClick={() => setDialog('prompt')}>Create from an instruction</Button>
-        <Button variant="contained" disabled={!cameras.length || !presets} onClick={() => setDialog('preset')}>Activate a use case</Button>
+    <Stack spacing={3}>
+      <Stack direction={{ xs: 'column', md: 'row' }} alignItems={{ md: 'center' }} spacing={2}>
+        <Box flexGrow={1}>
+          <Typography variant="h4">Rules</Typography>
+          <Typography color="text.secondary">
+            What each video or camera is watched for. Shoplifting is set up for you when you start a scan; queues,
+            crowding, falls and empty shelves are added here.
+          </Typography>
+        </Box>
+        <Stack direction="row" spacing={1}>
+          <Button variant="outlined" disabled={!cameras.length || !presets} onClick={() => setDialog('prompt')}>Describe a rule</Button>
+          <Button variant="contained" disabled={!cameras.length || !presets} onClick={() => setDialog('preset')}>Add a use case</Button>
+        </Stack>
       </Stack>
-      {!cameras.length && <MuiAlert severity="info">Add a video source and its zones first.</MuiAlert>}
+      {!cameras.length && <MuiAlert severity="info">Add a video or a camera first: a rule always belongs to one of them.</MuiAlert>}
       <Card variant="outlined" sx={{ overflowX: 'auto' }}>
         <Table sx={{ minWidth: 640 }}>
           <TableHead>
             <TableRow>
-              <TableCell>Case</TableCell><TableCell>Rule</TableCell><TableCell>Camera</TableCell>
+              <TableCell>Case</TableCell><TableCell>Rule</TableCell><TableCell>Video or camera</TableCell>
               <TableCell>Conditions</TableCell><TableCell>Active</TableCell><TableCell />
             </TableRow>
           </TableHead>
           <TableBody>
             {rules.length === 0 && (
-              <TableRow><TableCell colSpan={6}><Typography color="text.secondary">No rule yet. Activate one of the six POC use cases or describe a rule in plain language.</Typography></TableCell></TableRow>
+              <TableRow><TableCell colSpan={6}><Typography color="text.secondary">No rule yet. Add one of the six use cases, or describe what to detect in plain language.</Typography></TableCell></TableRow>
             )}
             {rules.map((r) => (
               <TableRow key={r.id}>

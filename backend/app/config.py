@@ -4,7 +4,7 @@ from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-APP_VERSION = "5"   # shown in the interface; see "Versions and rollback" in the README
+APP_VERSION = "6"   # shown in the interface; see "Versions and rollback" in the README
 
 
 class Settings(BaseSettings):
@@ -18,6 +18,10 @@ class Settings(BaseSettings):
     analysis_fps: float = 6.0       # live cameras: frames analysed per second and per camera
     scan_fps: float = 0.0           # uploaded videos: frames per second of video to scan; 0 = every frame
     ai_parallel: int = 4            # AI requests running at the same time
+    detect_url: str = ""            # people-detection service on a GPU; empty = deduced from the model server's address
+    remote_detect: bool = True      # uploaded videos: detect people on the GPU service when there is one
+    store_fps: float = 10.0         # GPU scans: images per second of video kept for the model, extracts and the live view
+    reset_token: str = ""           # change its value to delete all videos, rules and alerts once, at the next start
     vlm_idle_min: float = 5.0       # the model server goes back to sleep after this many idle minutes
     vlm_wake_timeout_s: float = 900.0   # how long a wake-up may take before it is reported as failed
     detect_conf: float = 0.25

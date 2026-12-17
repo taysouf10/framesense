@@ -117,7 +117,7 @@ function AddDialog({ open, onClose, onDone, notify, reload, droppedFile }) {
   )
 }
 
-function ZoneEditor({ camera, onClose, onSaved, notify }) {
+export function ZoneEditor({ camera, onClose, onSaved, notify }) {
   const [zones, setZones] = useState(camera.zones || [])
   const [draft, setDraft] = useState([])
   const [name, setName] = useState('')

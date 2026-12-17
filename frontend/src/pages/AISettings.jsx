@@ -27,7 +27,7 @@ function EngineCard({ live, notify }) {
       <CardContent>
         <Stack spacing={2}>
           <Stack direction="row" alignItems="center" spacing={1.5} flexWrap="wrap" useFlexGap>
-            <Typography fontWeight={600}>GPU</Typography>
+            <Typography fontWeight={600}>Model server</Typography>
             <Chip size="small" color={ENGINE_COLOR[state]}
               label={working ? `${ENGINE_LABEL[state]} · ${fmtClock(engine.elapsed_s || 0)}` : ENGINE_LABEL[state]} />
             <Box flexGrow={1} />
@@ -101,7 +101,12 @@ export default function AISettings({ notify, live }) {
 
   return (
     <Stack spacing={2} maxWidth={760}>
-      <Typography variant="h6">Multimodal AI engine</Typography>
+      <Box>
+        <Typography variant="h4">GPU</Typography>
+        <Typography color="text.secondary">
+          The model that examines each person runs on your own cloud GPU. It sleeps when unused and costs nothing meanwhile.
+        </Typography>
+      </Box>
       <EngineCard live={live} notify={notify} />
       <Card variant="outlined">
         <CardContent>
@@ -137,12 +142,15 @@ export default function AISettings({ notify, live }) {
       {info && (
         <Card variant="outlined">
           <CardContent>
-            <Typography fontWeight={600} gutterBottom>Computer vision</Typography>
-            <Typography variant="body2">
-              Model {info.model} · running on {info.device === 'cpu' ? 'CPU' : `GPU (${info.device})`} ·
-              {' '}live cameras analysed at {info.analysis_fps} frames per second, uploaded videos{' '}
-              {info.scan_fps > 0 ? `at ${info.scan_fps} frames per second of video` : 'frame by frame'} ·
-              {' '}{info.ai_parallel} AI requests at the same time.
+            <Typography fontWeight={600} gutterBottom>Finding people</Typography>
+            <Typography variant="body2" gutterBottom>
+              {live.engine?.gpu_detection
+                ? 'Uploaded videos: every frame is checked for people on the Modal GPU, next to the model. If that service is not deployed, this server does it instead, more slowly.'
+                : 'Uploaded videos: people are found by this server. Connect the Modal GPU above to check every frame there, much faster.'}
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              On this server: model {info.model} on {info.device === 'cpu' ? 'CPU' : `GPU (${info.device})`}, live cameras
+              at {info.analysis_fps} frames per second, {info.ai_parallel} AI requests at the same time.
             </Typography>
             <Typography variant="body2" color="text.secondary" mt={1}>
               Application version: {info.version || '1'}
