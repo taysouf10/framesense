@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import {
   Alert as MuiAlert, Box, Button, Card, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton,
-  MenuItem, Stack, Switch, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography,
+  MenuItem, Stack, Switch, Table, ToggleButton, ToggleButtonGroup, TableBody, TableCell, TableHead, TableRow, TextField, Typography,
 } from '@mui/material'
 import DeleteIcon from '@mui/icons-material/DeleteOutline'
 import { api } from '../api'
@@ -51,6 +51,7 @@ function RuleDialog({ mode, cameras, presets, onClose, onDone, notify }) {
   const [zones, setZones] = useState({})
   const [params, setParams] = useState({})
   const [prompt, setPrompt] = useState('')
+  const [kind, setKind] = useState('question')    // 'question': used as it is, no AI | 'ai': the model writes the rule
   const [proposal, setProposal] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -67,7 +68,9 @@ function RuleDialog({ mode, cameras, presets, onClose, onDone, notify }) {
     setProposal(null)
     setProposal(mode === 'preset'
       ? await api.post('/rules/from-preset', { camera_id: cameraId, use_case: useCase, zones, params })
-      : await api.post('/rules/interpret', { camera_id: cameraId, prompt }))
+      : kind === 'question'
+        ? await api.post('/rules/from-question', { camera_id: cameraId, question: prompt })
+        : await api.post('/rules/interpret', { camera_id: cameraId, prompt }))
   })
   const activate = () => run(async () => {
     await api.post('/rules', {
@@ -80,7 +83,7 @@ function RuleDialog({ mode, cameras, presets, onClose, onDone, notify }) {
 
   return (
     <Dialog open onClose={onClose} fullWidth maxWidth="sm">
-      <DialogTitle>{mode === 'preset' ? 'Activate a use case' : 'Create a rule from an instruction'}</DialogTitle>
+      <DialogTitle>{mode === 'preset' ? 'Add a use case' : 'Describe a rule'}</DialogTitle>
       <DialogContent>
         <Stack spacing={2} mt={1}>
           <TextField select label="Camera" value={cameraId} onChange={(e) => setCameraId(e.target.value)}>
@@ -105,10 +108,24 @@ function RuleDialog({ mode, cameras, presets, onClose, onDone, notify }) {
               ))}
             </>
           ) : (
-            <TextField multiline minRows={3} label="Instruction" value={prompt}
-              onChange={(e) => { setPrompt(e.target.value); setProposal(null) }}
-              placeholder="Alert me when more than 4 people wait in the zone queue_till_1 for more than 30 seconds."
-              helperText={`Available zones: ${camera?.zones.map((z) => z.name).join(', ') || 'none'}. The AI engine turns the instruction into a rule, which you check before activating it.`} />
+            <>
+              <ToggleButtonGroup exclusive fullWidth size="small" value={kind}
+                onChange={(_, v) => { if (v) { setKind(v); setProposal(null) } }}>
+                <ToggleButton value="question">A question about the picture</ToggleButton>
+                <ToggleButton value="ai">A rule about people, written by the AI</ToggleButton>
+              </ToggleButtonGroup>
+              {kind === 'question' ? (
+                <TextField multiline minRows={2} label="Question" value={prompt}
+                  onChange={(e) => { setPrompt(e.target.value); setProposal(null) }}
+                  placeholder="Is a red car passing?"
+                  helperText="Asked as it is, every 2 seconds, on the whole picture: vehicles, objects, an open door, smoke… Creating the rule uses no GPU; the model is only called when you scan." />
+              ) : (
+                <TextField multiline minRows={3} label="Instruction" value={prompt}
+                  onChange={(e) => { setPrompt(e.target.value); setProposal(null) }}
+                  placeholder="Alert me when more than 4 people wait in the zone queue_till_1 for more than 30 seconds."
+                  helperText={`Available zones: ${camera?.zones.map((z) => z.name).join(', ') || 'none'}. The model writes the rule and you check it before activating. This calls the big GPU: if it is asleep, it is woken first, which takes a few minutes.`} />
+              )}
+            </>
           )}
           {error && <MuiAlert severity="error">{error}</MuiAlert>}
           <Proposal proposal={proposal} />
@@ -118,7 +135,7 @@ function RuleDialog({ mode, cameras, presets, onClose, onDone, notify }) {
         <Button onClick={onClose}>Cancel</Button>
         {!proposal ? (
           <Button variant="contained" onClick={preview} disabled={busy || !ready || !cameraId}>
-            {busy ? 'Checking…' : mode === 'preset' ? 'Check the rule' : 'Interpret the instruction'}
+            {busy ? 'Checking…' : mode === 'preset' || kind === 'question' ? 'Check the rule' : 'Let the AI write the rule'}
           </Button>
         ) : (
           <Button variant="contained" onClick={activate} disabled={busy || !proposal.validation.valid}>Confirm and activate</Button>

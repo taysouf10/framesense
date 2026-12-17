@@ -22,7 +22,7 @@ from .db import Alert, Camera, Rule, get_setting, session, set_setting, utcnow
 from .hub import hub
 from .pipeline import make_preview, manager, preview_path, probe_source, ref_path
 from .rules.presets import PRESETS, build_preset, preset_name
-from .rules.schema import METRICS_HELP, RuleDef, validate_rule
+from .rules.schema import METRICS_HELP, RuleDef, VlmStep, validate_rule
 from .tuning import get_tuning, set_tuning
 
 router = APIRouter(prefix="/api")
@@ -445,6 +445,32 @@ def preview_preset(body: PresetIn) -> dict:
         raise HTTPException(400, f"Missing zone for this use case: {e}") from e
     return {"name": PRESETS[body.use_case]["name"], "use_case": body.use_case,
             "definition": definition.model_dump(), "validation": _check(definition, cam)}
+
+
+class QuestionIn(BaseModel):
+    camera_id: int
+    question: str = Field(min_length=5, max_length=300)
+
+
+@router.post("/rules/from-question")
+def rule_from_question(body: QuestionIn) -> dict:
+    """A question about the whole picture, made into a rule as it is: no AI is needed to write it.
+
+    Same answer as /rules/interpret, so the interface shows and saves it the same way.
+    """
+    cam = _get(Camera, body.camera_id)
+    question = " ".join(body.question.split()).rstrip("?.! ") + "?"
+    question = question[0].upper() + question[1:]
+    definition = RuleDef(
+        conditions=[],
+        vlm=VlmStep(
+            prompt=("These images are consecutive moments from a camera, in order. " + question
+                    + " Answer detected=true only if it can be seen in these images."),
+            scope="frame", required=True, frames=4, span_s=2.0, min_confidence=0.6,
+            recheck_s=2.0, min_interval_s=0.0, max_parallel=16),
+        cooldown_s=10, severity="warning", message=question)
+    return {"name": question[:80], "use_case": "CUSTOM", "definition": definition.model_dump(),
+            "validation": _check(definition, cam)}
 
 
 @router.post("/rules/interpret")

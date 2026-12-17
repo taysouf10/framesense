@@ -196,3 +196,18 @@ def test_an_instruction_about_something_other_than_people_becomes_a_question_on_
 def test_a_rule_with_no_condition_and_no_mandatory_question_is_refused():
     from app.rules.schema import RuleDef, validate_rule
     assert not validate_rule(RuleDef(conditions=[]), [], ai_configured=True)["valid"]
+
+
+def test_a_question_about_the_picture_becomes_a_rule_without_calling_any_model(monkeypatch, tmp_path):
+    from app import api, db
+    monkeypatch.setattr(db.settings, "data_dir", tmp_path)
+    db.init_db()
+    with db.session() as s:
+        cam = db.Camera(name="street", kind="file", source="x.mp4")
+        s.add(cam); s.commit(); s.refresh(cam)
+    monkeypatch.setattr(ai_gateway, "_chat", lambda *a, **k: (_ for _ in ()).throw(AssertionError("model called")))
+    out = api.rule_from_question(api.QuestionIn(camera_id=cam.id, question="  a red car passed by ? "))
+    v = out["definition"]["vlm"]
+    assert out["name"] == "A red car passed by?" and out["definition"]["conditions"] == []
+    assert "A red car passed by?" in v["prompt"] and v["required"] and v["scope"] == "frame" and v["recheck_s"] == 2.0
+    assert out["validation"]["errors"] == [] or all("AI engine" in e for e in out["validation"]["errors"])
