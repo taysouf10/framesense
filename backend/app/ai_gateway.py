@@ -44,9 +44,13 @@ Available metrics:
 %(metrics)s
 Zones available on the camera: %(zones)s
 Use only these metrics and zones. All conditions are combined with AND.
-If the instruction describes a gesture or an object the metrics cannot measure, use a presence condition
+If the instruction describes a gesture of a person that the metrics cannot measure, use a presence condition
 (count or max_dwell_s) and leave the verification to the "vlm" block with "required": true.
-If the instruction cannot be done with these capabilities, answer {"error": "explanation"}."""
+If the instruction is about something other than people (a vehicle, an animal, an object, smoke, a door,
+the state of a place), the metrics cannot see it: use no condition at all ("conditions": []) and a "vlm" block
+with "scope": "frame", "required": true, "frames": 4, "span_s": 2 and a closed question about the picture.
+The picture is then examined every two seconds.
+Answer {"error": "explanation"} only if the instruction is not something that can be seen in a video."""
 
 
 class AIError(RuntimeError):
@@ -385,6 +389,14 @@ def interpret_rule(prompt: str, zones: list[dict]) -> dict:
         definition = RuleDef.model_validate(data.get("definition", data))
     except Exception as e:
         raise AIError(f"The model proposed an invalid rule: {e}") from e
+    if not definition.conditions and definition.vlm:
+        # a question about the whole picture, asked all along the video: every 2 s on 4 images, several
+        # at once, and an event that lasts is one alert (the same answer within 10 s joins it)
+        definition = definition.model_copy(update={
+            "cooldown_s": min(definition.cooldown_s, 10) if definition.cooldown_s else 10,
+            "vlm": definition.vlm.model_copy(update={
+                "scope": "frame", "required": True, "frames": max(definition.vlm.frames, 4), "span_s": 2.0,
+                "recheck_s": 2.0, "min_interval_s": 0.0, "max_parallel": 16})})
     return {"name": str(data.get("name") or prompt[:60]), "definition": definition,
             "latency_s": latency, "model": model}
 

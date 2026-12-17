@@ -454,7 +454,8 @@ async def interpret(body: PromptIn) -> dict:
     try:
         out = await asyncio.to_thread(ai_gateway.interpret_rule, body.prompt, cam.zones or [])
     except ai_gateway.AIError as e:
-        raise HTTPException(502, str(e)) from e
+        # not a 502: the browser takes that for a server that is starting and tries again
+        raise HTTPException(422, f"The AI could not turn this into a rule: {e}") from e
     definition: RuleDef = out["definition"]
     return {"name": out["name"], "use_case": "CUSTOM", "definition": definition.model_dump(),
             "validation": _check(definition, cam), "latency_s": out["latency_s"], "model": out["model"]}

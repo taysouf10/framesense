@@ -57,3 +57,10 @@ def test_an_incident_remembers_whether_someone_standing_still_was_flagged():
     assert a["still"] is False                       # only seen while walking: a walker filter would lose it
     inc.add(12.0, 3.0, 1, A, walking=False)
     assert a["still"] is True
+
+
+def test_a_question_about_the_whole_picture_gives_one_alert_per_event():
+    inc = Incidents()                                # "a red car passes": yes at 12, 14 and 16 s, then again at 60 s
+    new = [inc.add(t, 2.0, None, None, key=5, quiet_s=10)[1] for t in (14.0, 12.0, 16.0, 60.0)]
+    assert new == [True, False, False, True]
+    assert inc.add(13.0, 2.0, None, None, key=6, quiet_s=10)[1] is True      # another rule is another matter

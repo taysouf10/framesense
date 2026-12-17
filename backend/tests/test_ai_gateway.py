@@ -178,3 +178,21 @@ def test_an_answer_without_json_is_its_own_kind_of_error():
     with pytest.raises(ai_gateway.AIAnswerError):
         ai_gateway.extract_json("I think so, maybe.")
     assert issubclass(ai_gateway.AIAnswerError, ai_gateway.AIError)
+
+
+def test_an_instruction_about_something_other_than_people_becomes_a_question_on_the_picture(monkeypatch):
+    answer = json.dumps({"name": "Red car", "definition": {"conditions": [], "vlm": {
+        "prompt": "Is a red car visible?", "scope": "frame", "required": True, "frames": 2, "span_s": 1},
+        "cooldown_s": 60, "severity": "info", "message": "A red car passed by."}})
+    monkeypatch.setattr(ai_gateway, "_chat", lambda *a, **k: (answer, 0.5, "qwen-vl"))
+    out = ai_gateway.interpret_rule("a red car passed by ?", [])
+    d = out["definition"]
+    assert d.conditions == [] and d.vlm.required and d.vlm.scope == "frame"
+    assert (d.vlm.recheck_s, d.vlm.frames, d.vlm.max_parallel, d.cooldown_s) == (2.0, 4, 16, 10)
+    from app.rules.schema import validate_rule
+    assert validate_rule(d, [], ai_configured=True)["valid"]
+
+
+def test_a_rule_with_no_condition_and_no_mandatory_question_is_refused():
+    from app.rules.schema import RuleDef, validate_rule
+    assert not validate_rule(RuleDef(conditions=[]), [], ai_configured=True)["valid"]

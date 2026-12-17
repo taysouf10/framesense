@@ -41,7 +41,9 @@ class VlmStep(BaseModel):
 
 
 class RuleDef(BaseModel):
-    conditions: list[Condition] = Field(min_length=1)   # all must hold (AND)
+    # All must hold (AND). May be empty for a rule that is only a question to the AI about the
+    # picture (a vehicle, an object, the state of a place): the picture is then examined all the time.
+    conditions: list[Condition] = Field(default_factory=list)
     duration_s: float = Field(default=0, ge=0)           # ... continuously for this long
     vlm: Optional[VlmStep] = None
     cooldown_s: float = Field(default=60, ge=0)          # deduplication window
@@ -63,6 +65,8 @@ def validate_rule(definition: RuleDef, zones: list[dict], ai_configured: bool) -
         if c.metric == "zone_diff":
             warnings.append(f"Zone \"{c.zone}\" needs a reference image (its normal state).")
     v = definition.vlm
+    if not definition.conditions and not (v and v.required):
+        errors.append("A rule needs at least one condition, or a question that the AI must confirm.")
     if v:
         if v.scope == "zone" and (not v.zone or v.zone not in names):
             errors.append("AI analysis of a zone needs an existing zone.")

@@ -698,7 +698,8 @@ class CameraWorker(threading.Thread):
         if not positive:
             return
         # one act is usually flagged by several clips: only the first raises an alert, the others join it
-        inc, new = self.incidents.add(c.t, c.window_s or 0.0, c.subject, box, walking)
+        inc, new = self.incidents.add(c.t, c.window_s or v.span_s, c.subject, box, walking,
+                                      key=c.rule.id, quiet_s=c.rule.definition.cooldown_s)
         if new:
             inc["alert_id"] = fire(result).id
         self._save_incident(inc)

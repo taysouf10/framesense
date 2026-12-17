@@ -49,7 +49,7 @@ function Viewer({ camera, state, stat, engine, alert }) {
       )}
       {alert && (
         <Box sx={{ position: 'absolute', left: 12, top: 12, bgcolor: 'error.main', color: '#fff', px: 1.25, py: 0.5, borderRadius: 1, fontWeight: 600, fontSize: 13.5, ...tabular }}>
-          Suspected theft at {fmtClock(alert.video_time)}
+          {alert.use_case === 'VOL-01' ? 'Suspected theft' : 'Alert'} at {fmtClock(alert.video_time)}
         </Box>
       )}
     </Box>
@@ -76,7 +76,7 @@ function Timeline({ duration, checks, alerts, progress, selected, onSelect }) {
           ))}
         </Box>
         {alerts.map((a) => (
-          <Tooltip key={a.id} title={`Suspected theft at ${fmtClock(a.video_time)}`} arrow>
+          <Tooltip key={a.id} title={`${a.use_case === 'VOL-01' ? 'Suspected theft' : a.title} at ${fmtClock(a.video_time)}`} arrow>
             <ButtonBase onClick={() => onSelect(a.id)} aria-label={`Show the alert at ${fmtClock(a.video_time)}`} sx={{
               position: 'absolute', left: at(a.video_time), top: 0, width: 18, height: 18, ml: '-9px', borderRadius: '50%',
               bgcolor: a.status === 'rejected' ? '#9AA3B2' : 'error.main', border: '2px solid #fff',
@@ -89,7 +89,7 @@ function Timeline({ duration, checks, alerts, progress, selected, onSelect }) {
       <Stack direction="row" justifyContent="space-between" mt={0.5}>
         <Typography variant="caption" color="text.secondary" sx={tabular}>0:00</Typography>
         <Typography variant="caption" color="text.secondary" sx={{ display: { xs: 'none', sm: 'block' } }}>
-          {checks.length > 0 ? 'Each mark is a moment the AI examined a person. Red marks are suspected thefts.' : ''}
+          {checks.length > 0 ? 'Each mark is a moment the AI examined. Red marks are the ones it flagged.' : ''}
         </Typography>
         <Typography variant="caption" color="text.secondary" sx={tabular}>{fmtClock(duration)}</Typography>
       </Stack>
@@ -168,6 +168,8 @@ function ScanCost({ summary }) {
 /* ---------------------------------------------------------------- one alert in the list */
 
 function AlertRow({ alert, isFile, selected, onSelect, onReview }) {
+  const theft = alert.use_case === 'VOL-01'
+  const label = { new: 'To review', confirmed: theft ? 'Theft confirmed' : 'Confirmed', rejected: theft ? 'Not a theft' : 'Dismissed' }
   return (
     <Card sx={{ borderColor: selected ? 'primary.main' : line, boxShadow: selected ? '0 0 0 1px #16264A' : 'none' }}>
       <ButtonBase onClick={onSelect} sx={{ display: 'flex', width: '100%', textAlign: 'left', alignItems: 'stretch', '&:focus-visible': { outline: `2px solid ${amber}`, outlineOffset: -2 } }}>
@@ -177,7 +179,7 @@ function AlertRow({ alert, isFile, selected, onSelect, onReview }) {
         <Box sx={{ p: 1.5, minWidth: 0, flexGrow: 1 }}>
           <Stack direction="row" spacing={1} alignItems="center">
             <Typography fontWeight={600} sx={tabular}>{isFile ? `At ${fmtClock(alert.video_time)}` : fmtTime(alert.created_at)}</Typography>
-            <Chip size="small" label={REVIEW[alert.status]} color={REVIEW_COLOR[alert.status]} variant={alert.status === 'new' ? 'filled' : 'outlined'} />
+            <Chip size="small" label={label[alert.status]} color={REVIEW_COLOR[alert.status]} variant={alert.status === 'new' ? 'filled' : 'outlined'} />
           </Stack>
           <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
             {alert.ai?.explanation || alert.title}
@@ -191,11 +193,11 @@ function AlertRow({ alert, isFile, selected, onSelect, onReview }) {
         </Typography>
         <Button size="small" variant={alert.status === 'confirmed' ? 'contained' : 'outlined'} color="error"
           onClick={() => onReview(alert, alert.status === 'confirmed' ? 'new' : 'confirmed')}>
-          {alert.status === 'confirmed' ? 'Confirmed' : 'Confirm theft'}
+          {alert.status === 'confirmed' ? 'Confirmed' : theft ? 'Confirm theft' : 'Confirm'}
         </Button>
         <Button size="small" variant={alert.status === 'rejected' ? 'contained' : 'outlined'} color="inherit"
           onClick={() => onReview(alert, alert.status === 'rejected' ? 'new' : 'rejected')}>
-          Not a theft
+          {theft ? 'Not a theft' : 'Dismiss'}
         </Button>
       </Stack>
     </Card>
@@ -255,6 +257,9 @@ export default function Workspace({ camera, alerts, live, notify, loadCameras, s
   const area = camera.zones?.length ? camera.zones.map((z) => z.name).join(', ') : 'Whole image'
   const summary = stat?.summary
   const toReview = mine.filter((a) => a.status === 'new').length
+  // the words follow what is being looked for: thefts by default, anything else is an "alert"
+  const theft = camera.rules.every((r) => r.use_case === 'VOL-01')
+  const noun = (n) => (theft ? `suspected theft${n === 1 ? '' : 's'}` : `alert${n === 1 ? '' : 's'}`)
 
   return (
     <Stack spacing={2.5}>
@@ -302,9 +307,9 @@ export default function Workspace({ camera, alerts, live, notify, loadCameras, s
                 {state === 'finished' && summary && (
                   <MuiAlert severity={toReview ? 'warning' : 'success'} icon={false}>
                     <Typography fontWeight={600}>
-                      {!mine.length ? 'No suspected theft found'
-                        : toReview ? `${toReview} suspected theft${toReview === 1 ? '' : 's'} to review`
-                          : `${mine.length} suspected theft${mine.length === 1 ? '' : 's'}, all reviewed`}
+                      {!mine.length ? (theft ? 'No suspected theft found' : 'Nothing found')
+                        : toReview ? `${toReview} ${noun(toReview)} to review`
+                          : `${mine.length} ${noun(mine.length)}, all reviewed`}
                     </Typography>
                     <Typography variant="body2" sx={tabular}>
                       {fmtClock(summary.video_s)} of video scanned in {fmtClock(summary.took_s)}. People were looked for on
@@ -348,14 +353,15 @@ export default function Workspace({ camera, alerts, live, notify, loadCameras, s
 
           <Box>
             <Stack direction="row" alignItems="baseline" spacing={1} mb={1.5}>
-              <Typography variant="h6">Suspected thefts</Typography>
+              <Typography variant="h6">{theft ? 'Suspected thefts' : 'Alerts'}</Typography>
               {mine.length > 0 && <Typography color="text.secondary">{toReview ? `${toReview} to review` : 'all reviewed'}</Typography>}
             </Stack>
             {mine.length === 0 ? (
               <Typography color="text.secondary">
                 {active ? 'Nothing so far. Alerts appear here as the scan finds them.'
                   : state === 'finished' ? 'Nothing was flagged in this video.'
-                    : `Start the ${isFile ? 'scan' : 'camera'}: each moment where someone appears to hide a product is listed here, with its video extract.`}
+                    : theft ? `Start the ${isFile ? 'scan' : 'camera'}: each moment where someone appears to hide a product is listed here, with its video extract.`
+                      : `Start the ${isFile ? 'scan' : 'camera'}: each moment that matches is listed here, with its video extract.`}
               </Typography>
             ) : (
               <Stack spacing={1.5}>

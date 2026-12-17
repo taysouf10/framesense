@@ -58,7 +58,7 @@ class Incidents:
         self.positives = 0
 
     def add(self, t: float, window_s: float, subject: int | None, box: tuple | None,
-            walking: bool = False) -> tuple[dict, bool]:
+            walking: bool = False, key: int | None = None, quiet_s: float = 0.0) -> tuple[dict, bool]:
         """Record a positive answer about `subject` for the clip ending at `t`.
 
         Returns (incident, True) when it starts a new incident, (incident, False) when it joins one.
@@ -73,7 +73,11 @@ class Incidents:
                 same_scene = box is not None and any(
                     abs(t - mark_t) <= NEAR_S and overlap(box, mark_box) >= OVERLAP
                     for mark_t, mark_box in inc["marks"])
-                if same_person or same_scene:
+                # a question about the whole picture (no person): the same rule answering yes again
+                # within its quiet time is the same event still going on
+                same_event = (subject is None and key is not None and inc.get("key") == key
+                              and start <= inc["end"] + quiet_s and t >= inc["start"] - quiet_s)
+                if same_person or same_scene or same_event:
                     inc["start"], inc["end"] = min(inc["start"], start), max(inc["end"], t)
                     inc["clips"] += 1
                     inc["still"] = inc["still"] or not walking
@@ -83,7 +87,7 @@ class Incidents:
                         inc["marks"].append((t, box))
                     return inc, False
             # "still": at least one of its positive clips shows someone who is not just walking past
-            inc = {"start": start, "end": t, "clips": 1, "alert_id": None, "still": not walking,
+            inc = {"start": start, "end": t, "clips": 1, "alert_id": None, "still": not walking, "key": key,
                    "subjects": set() if subject is None else {subject},
                    "marks": [] if box is None else [(t, box)]}
             self.items.append(inc)
