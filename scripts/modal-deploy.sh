@@ -74,12 +74,25 @@ LOG="$(mktemp)"
 URL="$(grep -Eo 'https://[A-Za-z0-9.-]+\.modal\.run' "$LOG" | grep -- '-serve' | tail -1 || true)"
 rm -f "$LOG"
 
+if [ -n "$URL" ]; then
+  step "Starting the model once (downloads it the first time: allow 10 to 15 minutes)"
+  echo "You can stop waiting with Ctrl+C: the deployment itself is finished."
+  START=$(date +%s)
+  while :; do
+    CODE="$(curl -s -o /dev/null -w '%{http_code}' -L --max-time 140 -H "Authorization: Bearer $KEY" "$URL/v1/models" || true)"
+    WAITED=$(( $(date +%s) - START ))
+    if [ "$CODE" = "200" ]; then echo "The model answers (after ${WAITED} s)."; break; fi
+    if [ "$CODE" = "401" ]; then echo "The model is up but refused the key: run this script again with --new-key."; break; fi
+    if [ "$WAITED" -gt 1800 ]; then echo "Still not up after 30 minutes: look at the logs on modal.com (app framesense-qwen, function serve)."; break; fi
+    printf "  waiting… %d min\r" $(( WAITED / 60 ))
+    sleep 5
+  done
+fi
+
 printf "\n\033[1mDone. In FrameSense, open the GPU page and paste:\033[0m\n\n"
-printf "  API address   %s\n" "${URL:-<the https://…modal.run address printed above>}"
+printf "  API address   %s\n" "${URL:-<the https://…-serve…modal.run address printed above>}"
 printf "  Model         qwen-vl\n"
 printf "  API key       %s\n\n" "$KEY"
-echo "Save, then press \"Wake GPU\". The very first start also downloads the model (about 18 GB),"
-echo "so allow up to ten minutes that one time; later wake-ups only load it."
 echo "If these three values are already saved in FrameSense and the key did not change, there is nothing to paste again."
 echo "The people-detection service (the address ending in -detect) is found by FrameSense by itself."
 echo "Both GPUs stop by themselves after 5 minutes without requests. To remove everything: modal app stop framesense-qwen"

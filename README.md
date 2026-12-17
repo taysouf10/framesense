@@ -116,8 +116,8 @@ the model (`serve`) and the people detector (`detect`), which FrameSense finds b
 model's address.
 
 The GPU costs nothing while asleep. It starts on the first call, stops after five minutes without
-requests, and never runs more than one machine. It is an L40S (48 GB): on a 24 GB GPU the model
-loads but leaves too little memory to answer requests. In FrameSense:
+requests, and never runs more than one machine. The model is Qwen3-VL 30B on an 80 GB GPU: the
+8B model is cheaper to run but missed most concealment gestures on real store footage. In FrameSense:
 
 - **Wake GPU** (GPU page) starts it and shows the steps: wake-up call sent, GPU started and
   model loaded, test image analysed. "Ready" means a real request with an image has just been

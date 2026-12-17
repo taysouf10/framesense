@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     store_fps: float = 10.0         # GPU scans: images per second of video kept for the model, extracts and the live view
     reset_token: str = ""           # change its value to delete all videos, rules and alerts once, at the next start
     vlm_idle_min: float = 5.0       # the model server goes back to sleep after this many idle minutes
-    vlm_wake_timeout_s: float = 900.0   # how long a wake-up may take before it is reported as failed
+    vlm_wake_timeout_s: float = 1800.0   # how long a wake-up may take before it is reported as failed
     detect_conf: float = 0.25
     clip_seconds: float = 10.0      # length of the video extract saved with an alert
     live_width: int = 960           # width of the annotated live view

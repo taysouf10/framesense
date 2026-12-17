@@ -3,7 +3,7 @@
 Two services, both asleep until called and billed per second while awake, never more than one
 machine each:
 
-    serve    Qwen3-VL behind an OpenAI-compatible API (vLLM), on a 48 GB GPU
+    serve    Qwen3-VL 30B behind an OpenAI-compatible API (vLLM), on an 80 GB GPU
     detect   finds and tracks people on every frame of an uploaded video (YOLO), on a small GPU
 
 Deploy with the helper, which also creates the key and prints what to paste in FrameSense:
@@ -19,9 +19,11 @@ In FrameSense, "AI engine" tab:  API address = the "serve" URL,  model = qwen-vl
 FrameSense finds the "detect" service by itself from that address.
 
 Options (environment variables at deploy time):
-    FS_MODAL_MODEL       Hugging Face model id   (default Qwen/Qwen3-VL-8B-Instruct)
-    FS_MODAL_GPU         GPU of the model        (default L40S, 48 GB. A 24 GB GPU such as L4 is too
-                         small: the model takes 16.7 GB and too little is left to answer requests)
+    FS_MODAL_MODEL       Hugging Face model id   (default Qwen/Qwen3-VL-30B-A3B-Instruct, 62 GB)
+    FS_MODAL_GPU         GPU of the model        (default A100-80GB)
+                         The smaller Qwen/Qwen3-VL-8B-Instruct runs on an L40S (48 GB) and wakes faster,
+                         but misses most concealment gestures on security footage: on the same store
+                         video it flagged 1 theft where the 30B model flagged more than 5.
     FS_MODAL_DETECT_GPU  GPU of the detector     (default L4)
     FS_MODAL_IDLE_MIN    minutes kept awake after the last request (default 5; keep FS_VLM_IDLE_MIN equal)
 """
@@ -32,8 +34,8 @@ from pathlib import Path
 
 import modal
 
-MODEL = os.environ.get("FS_MODAL_MODEL", "Qwen/Qwen3-VL-8B-Instruct")
-GPU = os.environ.get("FS_MODAL_GPU", "L40S")
+MODEL = os.environ.get("FS_MODAL_MODEL", "Qwen/Qwen3-VL-30B-A3B-Instruct")
+GPU = os.environ.get("FS_MODAL_GPU", "A100-80GB")
 DETECT_GPU = os.environ.get("FS_MODAL_DETECT_GPU", "L4")
 BACKEND = Path(__file__).resolve().parent.parent / "backend"
 IDLE_MINUTES = int(os.environ.get("FS_MODAL_IDLE_MIN", "5"))
@@ -66,7 +68,7 @@ app = modal.App("framesense-qwen")
     secrets=[modal.Secret.from_name("framesense-vlm")],
 )
 @modal.concurrent(max_inputs=32)              # requests handled at once by the one GPU (vLLM batches them)
-@modal.web_server(port=PORT, startup_timeout=15 * MINUTES)
+@modal.web_server(port=PORT, startup_timeout=30 * MINUTES)   # the very first start also downloads 62 GB
 def serve() -> None:
     cmd = [
         "vllm", "serve", MODEL,
